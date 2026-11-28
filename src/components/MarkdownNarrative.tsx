@@ -12,6 +12,7 @@ interface CodeBlock {
   type: 'code';
   code: string;
   key: string;
+  wrap?: boolean;
 }
 interface TextBlock {
   type: 'text';
@@ -35,6 +36,12 @@ const NARRATIVE_HEADER_RE =
 // Ensures we only fold genuine OOC / GM metadata blocks, never regular story text
 const GM_MARKER_RE =
   /(OOC\s+RESPONSE|GM\s+NOTE|CURRENT\s+DATE|TIME\s+CLOCK|STAT\s+TRACKER|NIGHTLY\s+HALT|MEMORY\s+LOCK|SYSTEM\s+CALCULATION)/i;
+
+// === [SEARCH: MAP & WAYSTATION CARD DETECTOR] ===
+// Regular Expression (DNA pattern test): catches [LOCATION DISCOVERED!] or [WAYSTATION...]
+// whether wrapped in a blockquote (>), heading (#), emoji, or **bold** stars
+const MAP_CARD_HEADER_RE =
+  /^\s*(?:>\s*)?(?:#{1,6}\s*)?[^\w[\n]*\[(?:LOCATION\s+DISCOVERED!?\vert{}WAYSTATION[^\]]*)\]/i;
 
 function stripMarkdownDecor(text: string): string {
   return text.replace(/[*_`[\]]/g, '').trim();
@@ -115,28 +122,81 @@ function splitIntoSegments(markdown: string): Segment[] {
     }
   };
 
-  for (const line of lines) {
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
     const trimmed = line.trim();
+
     if (trimmed.startsWith('```')) {
       if (inCodeBlock) {
-        segments.push({ type: 'code', code: codeBuffer.join('\n'), key: `c${keyCounter++}` });
+        const joinedCode = codeBuffer.join('\n');
+        segments.push({
+          type: 'code',
+          code: joinedCode,
+          wrap: MAP_CARD_HEADER_RE.test(codeBuffer[0] ?? ''),
+          key: `c${keyCounter++}`,
+        });
         codeBuffer = [];
         inCodeBlock = false;
       } else {
         flushText();
         inCodeBlock = true;
       }
+      i++;
       continue;
     }
+
     if (inCodeBlock) {
       codeBuffer.push(line);
+      i++;
       continue;
     }
+
+    // === [SEARCH: MAP & WAYSTATION AUTO-BOX] ===
+    // Intercepts [LOCATION DISCOVERED!] / [WAYSTATION...] blocks before renderTextBlock strips raw Markdown
+    if (MAP_CARD_HEADER_RE.test(line)) {
+      flushText();
+      const isQuoted = trimmed.startsWith('>');
+      const cardLines: string[] = [];
+
+      if (isQuoted) {
+        while (i < lines.length && lines[i].trim().startsWith('>')) {
+          cardLines.push(lines[i].trim().replace(/^>\s?/, ''));
+          i++;
+        }
+      } else {
+        // Catches un-quoted cards too: grabs header + contiguous bullet/field lines, stops at prose
+        cardLines.push(line);
+        i++;
+        while (i < lines.length) {
+          const nextTrimmed = lines[i].trim();
+          if (nextTrimmed === '') break;
+          if (!/^([-*+]\s+|\*{0,2}[A-Za-z][A-Za-z\s&/-]{1,30}:\*{0,2})/.test(nextTrimmed)) break;
+          cardLines.push(lines[i]);
+          i++;
+        }
+      }
+
+      segments.push({
+        type: 'code',
+        code: cardLines.join('\n').trim(),
+        wrap: true,
+        key: `c${keyCounter++}`,
+      });
+      continue;
+    }
+
     currentText.push(line);
+    i++;
   }
 
   if (inCodeBlock && codeBuffer.length > 0) {
-    segments.push({ type: 'code', code: codeBuffer.join('\n'), key: `c${keyCounter++}` });
+    segments.push({
+      type: 'code',
+      code: codeBuffer.join('\n'),
+      wrap: MAP_CARD_HEADER_RE.test(codeBuffer[0] ?? ''),
+      key: `c${keyCounter++}`,
+    });
   }
   flushText();
 
@@ -340,7 +400,7 @@ function renderTextBlock(lines: string[], fontClass?: string, fontPx?: string): 
   return blocks;
 }
 
-function CodeBlockView({ code, fontPx }: { code: string; fontPx?: string }) {
+function CodeBlockView({ code, fontPx, wrap }: { code: string; fontPx?: string; wrap?: boolean }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -356,11 +416,13 @@ function CodeBlockView({ code, fontPx }: { code: string; fontPx?: string }) {
         onClick={handleCopy}
         className="absolute right-2 top-2 z-10 inline-flex h-8 items-center gap-1.5 rounded-lg border border-abyss-600/40 bg-abyss-900/80 px-2.5 text-xs text-muted transition-colors hover:border-abyss-300/50 hover:text-pearl"
       >
-        {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+        {copied ? <Check className="h-3.5 w-3.5 text-emerald-400"/> : <Copy className="h-3.5 w-3.5"/>}
         {copied ? 'Copied' : 'Copy'}
       </button>
       <pre
-        className="overflow-x-auto p-4 pr-16 font-mono text-sm leading-7 text-foam-200/90"
+        className={`p-4 font-mono text-sm leading-7 text-foam-200/90 ${
+          wrap ? 'whitespace-pre-wrap break-words pr-24' : 'overflow-x-auto pr-16'
+        }`}
         style={fontPx ? { fontSize: fontPx } : undefined}
       >
         {code}
@@ -375,7 +437,7 @@ function renderSegments(markdown: string, fontFamilyClass?: string, fontPx?: str
     <div className="space-y-1">
       {segments.map((seg) => {
         if (seg.type === 'code') {
-          return <CodeBlockView key={seg.key} code={seg.code} fontPx={fontPx} />;
+           return <CodeBlockView key={seg.key} code={seg.code} fontPx={fontPx} wrap={seg.wrap} />;
         }
         return <div key={seg.key}>{renderTextBlock(seg.lines, fontFamilyClass, fontPx)}</div>;
       })}
