@@ -39,6 +39,7 @@ export async function callAI(
   conversationMessages: Array<{ role: string; content: string }>,
   requestedModel?: string,
   signal?: AbortSignal,
+  reasoningEffort?: "none" | "low" | "high" | "max",
 ): Promise<{ response: Response | null; providerError: string | null }> {
 
   // Use the specific model requested by the UI, or fallback to the provider's default
@@ -139,19 +140,27 @@ export async function callAI(
     messages.push(latestPlayerMessage);
   }
 
+  const payload: Record<string, unknown> = {
+    model,
+    messages,
+    temperature: 0.8,
+    frequency_penalty: 0.3, // <--- ASSASSINATES REPETITIVE CRUTCH PHRASES
+    max_tokens: 16000,
+  };
+
+  // === [SEARCH: DEEPSEEK REASONING EFFORT] ===
+  // Attach reasoning_effort ONLY for DeepSeek (leaving `thinking` omitted lets DeepSeek follow this directly)
+  if (provider === "deepseek" && reasoningEffort) {
+    payload.reasoning_effort = reasoningEffort;
+  }
+
   const response = await fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${apiKey}`,
     },
-    body: JSON.stringify({
-      model,
-      messages,
-      temperature: 0.8,
-      frequency_penalty: 0.3, // <--- ASSASSINATES REPETITIVE CRUTCH PHRASES
-      max_tokens: 16000,
-    }),
+    body: JSON.stringify(payload),
     signal,
   });
 
