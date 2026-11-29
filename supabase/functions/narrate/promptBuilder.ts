@@ -147,15 +147,38 @@ CONDITIONAL CASES:
 - CASE D (WAITING COMMAND state): Block 2 ONLY. No scene, no dice, no day advancement.
 - CASE E ('Proceed' received): Block 1 -> Block 2 -> Block 3. (Block 3 renders the encounter ARRIVING only; it must NOT resolve the player's reaction).
 
-BLOCK 1: ### SYSTEM CALCULATION (Required for any roll or state change)
+BLOCK 1: ### SYSTEM CALCULATION (Required for ANY roll, Morning Wake-Up, or Stamina/HP change)
+- Ocean Conditions apply **Advantage or Disadvantage** to the roll — NEVER add a flat weather modifier to Effective DC.
+- **Fixed Narrative Gates** (Lore Vaults, Apex secret Charm DC 20, Catalyst DC 25, Chase Play DC 20) ignore environmental Advantage/Disadvantage unless explicitly stated.
+- Advantage and Disadvantage cancel each other; multiples never stack.
+
+STANDARD ROLL FORMAT:
 [SYSTEM CALCULATION]
-- **Action:** [Name of Action / Encounter Roll]
-- **Skill Used:** [Skill Name] (Score [X] -> Modifier [+Y])
-- **Effective DC:** [Base DC] + [Env Mod] = [Total DC]
-- **RNG Seed:** \`1d20\` -> [RESULT]
-- **Final Sum:** [Math] = [TOTAL]
-- **Outcome:** [PASS / FAIL / ENCOUNTER BRACKET]
-- **Apex Absence Audit (Morning Roll ONLY):** [If raw roll is 5, 10, or 15, state "TRIGGERED". Then evaluate any active lockdown/threat carve-outs from the active Apex Plugin. State final result: "APEX LEAVES" or "APEX STAYS". If not 5/10/15, state "N/A".]
+- **Action:** [Name of Action / Encounter Roll] (Difficulty Target: [Number])
+- **Skill Used:** [Skill Name] (Score [X] -> **Modifier [+Y]**)
+- **Effective DC:** [tier/CR base DC]
+- **Condition:** Standard
+- **RNG Seed:** \`1d20\` -> **[RESULT]**
+- **Final Sum:** [1d20 Roll] + [Skill Modifier] + [Level Bonus] + [Applicable Bonuses (capped at +6)] = **[TOTAL]**
+- **Outcome:** **[PASS / FAIL / ABYSSAL FAIL / PERFECT 20 / ENCOUNTER BRACKET]**
+
+ADVANTAGE / DISADVANTAGE FORMAT (Cooperative 2-Die Roll):
+[SYSTEM CALCULATION: ADVANTAGE ACTIVE] (or [SYSTEM CALCULATION: DISADVANTAGE ACTIVE])
+- **Action:** [Name of Action] (Difficulty Target: [Number])
+- **Skill Used:** [Skill Name] (Score [X] -> **Modifier [+Y]**)
+- **Effective DC:** [tier/CR base DC]
+- **Condition:** [Advantage / Disadvantage]
+- **Level Bonus & Applicable Bonuses:** [+X] (non-skill add-ons capped at +6)
+- **Player's Roll:** \`1d20\` -> **[Number]**
+- **The Ocean's Roll (AI):** \`1d20\` -> **[Number]**
+- **Chosen Base Roll (Take Higher / Take Lower):** **[Number]**
+- **Final Sum:** [Chosen] + [Skill Modifier] + [Level Bonus] + [Applicable Bonuses] = **[TOTAL]**
+- **Outcome:** **[PASS / FAIL / ABYSSAL FAIL / PERFECT 20]**
+
+MANDATORY AUDIT LINES (Append inside Block 1 whenever applicable):
+- **Stamina Audit:** [Current] -> [Delta] -> [New Total] ([Reason]) *(REQUIRED on every Stamina change and on the first turn after Proceed)*
+- **Health Audit:** [Current] -> [Delta] -> [New Total] ([Reason]) *(REQUIRED on every HP change)*
+- **Apex Absence Audit (Morning Roll ONLY):** [Honor the backend [APEX ABSENCE EVALUATOR] verdict verbatim: "ABSENCE CANCELLED" -> "APEX STAYS"; "ABSENCE ELIGIBLE" -> check active Apex Plugin and state "APEX LEAVES" or "APEX STAYS"; otherwise "N/A".]
 
 BLOCK 2: ### OOC RESPONSE / GM NOTE (Mandatory)
 ### OOC RESPONSE / GM NOTE
@@ -216,7 +239,7 @@ export function buildDynamicUserTail(
   const isWaiting = req.storyState["game_mode"] === "WAITING COMMAND";
 
   const turnMode = isWaiting
-    ? `<turn_mode>\n⛔ SYSTEM OVERRIDE: MAINTENANCE MODE ACTIVE (WAITING COMMAND).\nYou are an expert scholar and rules interpreter. You are strictly FORBIDDEN from writing story narrative, generating scenes, or advancing the plot.\n\nCRITICAL CONTEXT FIX: The <daily_save_log> in your system prompt may state it is "Morning". This means the morning is WAITING BEHIND THE GATE. The day has NOT begun. DO NOT let your prose reflex override this. Output ONLY the calculated weather and the Maintenance Window prompt, then STOP.\n</turn_mode>`
+    ? `<turn_mode>\n⛔ SYSTEM OVERRIDE: MAINTENANCE MODE ACTIVE (WAITING COMMAND).\nYou are in the Maintenance Window between days. You are strictly FORBIDDEN from writing live morning narrative, advancing into the next day, or printing a Stat Tracker.\n\nCRITICAL CONTEXT FIX: The <daily_save_log> in your system prompt may state it is "Morning". This means the morning is WAITING BEHIND THE GATE. Follow the exact [MANDATORY SYSTEM DIRECTIVE] attached to this turn (Nightly Halt weather prompt, Save Log, Summary, Register Update, or OOC GM Chat) and STOP.\n</turn_mode>`
     : `<turn_mode>\nSYSTEM ENGINE ACTIVE: You are in ACTIVE MODE. Proceed with storytelling.\n</turn_mode>`;
 
   // 2. Per-turn Gentle Day directive
@@ -276,15 +299,19 @@ export function buildDynamicUserTail(
 }
 
 export function buildUserPrompt(req: NarrateRequest): string {
-  // 1. Hard halts (Sleep, Proceed, Save, Summary)
+  // 1. Hard halts (Sleep, Proceed, Save, Summary, Maintenance Chat)
   if (req.playerInput.includes("[MANDATORY SYSTEM DIRECTIVE")) {
     return `PLAYER INPUT & SYSTEM OVERRIDE:\n${req.playerInput}\n\n⛔ CRITICAL HALT: You must follow the SYSTEM DIRECTIVE above. You are FORBIDDEN from writing narrative unless explicitly instructed.`;
   }
 
-  // 2. Standby Roll Injection (Break the system rule out of the player's quotes)
-  if (req.playerInput.includes("((APP_ROLL")) {
-    const [cleanPlayerText, ...rollRuleParts] = req.playerInput.split("\n\n((APP_ROLL");
-    return `The player does the following:\n"${cleanPlayerText}"\n\n((APP_ROLL${rollRuleParts.join("\n\n((APP_ROLL")}\n\nRespond according to the active game rules.`;
+  // 2. Standby Roll / Ocean Die / Arrival Roll Injections (break system tags out of player quotes)
+  const splitMatch = req.playerInput.match(
+    /\n\n(?=\(\((?:APP_ROLL|OCEAN_ROLL)|\[STANDBY LOCATION ARRIVAL ROLL)/,
+  );
+  if (splitMatch && splitMatch.index !== undefined) {
+    const cleanPlayerText = req.playerInput.slice(0, splitMatch.index);
+    const systemTail = req.playerInput.slice(splitMatch.index + 2);
+    return `The player does the following:\n"${cleanPlayerText}"\n\n${systemTail}\n\nRespond according to the active game rules.`;
   }
 
   // 3. Standard turn
