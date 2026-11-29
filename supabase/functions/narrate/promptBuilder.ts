@@ -266,25 +266,66 @@ export function buildDynamicUserTail(
       : "",
   ].filter((s) => s.trim().length > 0).join("\n\n");
 
-  // 4. Live story state (mutated every turn by post-processing)
-  const curStm = (req.storyState["stamina"] as number) ?? 10;
+  // 4. Live story state (Authoritative Backend Math Sheet — Zone 2 cache-safe)
+  const curStm = Math.max(0, (req.storyState["stamina"] as number) ?? 10);
   const maxStm = (req.storyState["max_stamina"] as number) ?? 10;
-  const curHp = (req.storyState["hp"] as number) ?? 10;
+  const curHp = Math.max(0, (req.storyState["hp"] as number) ?? 10);
   const maxHp = (req.storyState["max_hp"] as number) ?? 10;
-  const curLvl = (req.storyState["level"] as number) ?? 1;
-  const curXp = (req.storyState["xp"] as number) ?? 0;
-  const curBond = Math.max(1, (req.storyState["bond_level"] as number) ?? 1);
-  const curBondXp = (req.storyState["bond_xp"] as number) ?? 0;
+  const curLvl = Math.max(1, Math.min(20, (req.storyState["level"] as number) ?? 1));
+  const curXp = Math.max(0, (req.storyState["xp"] as number) ?? 0);
+  const levelBonus = Math.min(5, Math.floor((curLvl - 1) / 2));
+  const legacyMarks = Math.max(0, (req.storyState["legacy_marks"] as number) ?? 0);
+  const curBond = Math.max(1, Math.min(20, (req.storyState["bond_level"] as number) ?? 1));
+  const curBondXp = curBond >= 20 ? 0 : Math.max(0, (req.storyState["bond_xp"] as number) ?? 0);
+
+  const staminaCondition =
+    curStm === 0
+      ? "STARVING (Disadvantage on ALL physical checks; cannot Explore/Expand; negative Stamina drains overflow into -1 HP)"
+      : curStm <= 3
+        ? "HUNGRY (-2 numeric penalty to Speed, Evasion, and Endurance checks)"
+        : "Satiated";
+
+  const hpCondition =
+    curHp <= 0 ? "0 HP — IMMEDIATELY TRIGGER [THE GAME OVER PROTOCOL]" : "Active";
+
+  const xpLine =
+    curLvl >= 20
+      ? `- Global Level: 20 (MAX — Legacy Loop XP: ${curXp}/500 toward next Legacy Mark) | Level Bonus: +5 (ROLL ONLY, NEVER DC) | Legacy Marks: ${legacyMarks}`
+      : `- Global Level: ${curLvl} (XP: ${curXp}/${curLvl * 100}; resets to 0 on level-up) | Level Bonus: +${levelBonus} (ROLL ONLY, NEVER DC)`;
+
+  const bondLine =
+    curBond >= 20
+      ? `- Bond Level: 20 (MATES — HARD LOCKED; stop awarding Bond XP, never advance past 20)`
+      : `- Bond Level: ${curBond} (Bond XP: ${curBondXp}/${curBond * 10}; resets to 0 on level-up)`;
+
+  const queuedHearts = Array.isArray(req.storyState["queued_heart_events"])
+    ? (req.storyState["queued_heart_events"] as number[])
+    : [];
+  const heartEventLine =
+    queuedHearts.length > 0
+      ? `- HEART EVENT QUEUE: **QUEUED (Bond Level ${queuedHearts.join(", ")})** — Do NOT fire mid-combat or mid-check. Fire at the START of the first quiet moment where the player and Primary Mate share proximity, then log \`[HEART EVENT FIRED: Level ${queuedHearts[0]}]\` in Block 2 OOC.`
+      : "";
+
+  const pendingMilestone = req.storyState["adaptation_milestone_pending"];
+  const milestoneLine =
+    typeof pendingMilestone === "number"
+      ? `- BIOLOGICAL ADAPTATION MILESTONE PENDING (Level ${pendingMilestone}): Pause and offer the player their choice of +2 Stat Evolution or a +2 situational Biological Mutation, then tag \`[ADAPTATION APPLIED]\` in OOC once chosen.`
+      : "";
 
   const storyStateSection = [
-    "## Current Story State (Authoritative Tracker Math — Enforce These Exact Totals)",
+    "## Current Story State (Authoritative Backend Math — Enforce These Exact Totals)",
     `- Scene: ${req.currentScene || "Beginning"}`,
-    `- Stamina: ${curStm}/${maxStm}`,
-    `- Health (HP): ${curHp}/${maxHp}`,
-    `- Global Level: ${curLvl} (XP: ${curXp}/${curLvl * 100})`,
-    `- Bond Level: ${curBond} (Bond XP: ${curBondXp}/${Math.max(1, curBond) * 10})`,
+    `- Stamina: ${curStm}/${maxStm} — ${staminaCondition}`,
+    `- Health (HP): ${curHp}/${maxHp} — ${hpCondition}`,
+    xpLine,
+    bondLine,
+    heartEventLine,
+    milestoneLine,
+    `- Combat Double-Dip Guard: One fight/clash/Apex Threat costs exactly -1 Stamina ONCE (separate from HP damage).`,
     `- Raw State: ${JSON.stringify(req.storyState)}`,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const tailBlocks = [
     gentleDaySection ? `<difficulty_modifiers>\n${gentleDaySection}\n</difficulty_modifiers>` : "",
