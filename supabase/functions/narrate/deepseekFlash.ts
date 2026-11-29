@@ -16,10 +16,9 @@ export function isDeepSeekFlash(model?: string | null): boolean {
 }
 
 // === [SEARCH: SAVE TURN DETECTOR] ===
-// Regular Expression (.test() — pattern match): catches end-of-day save, register, or summary commands
 export function isSaveOrMaintenanceInput(playerInput?: string | null): boolean {
   if (!playerInput) return false;
-  return /\b(save|daily save log|grotto register|narrative summary|maintenance|end of day|close the day|wrap up the day|sleep|go to sleep)\b/i.test(
+  return /\b(save|daily save log|grotto register|narrative summary|end of day|close the day|wrap up the day)\b/i.test(
     playerInput
   );
 }
