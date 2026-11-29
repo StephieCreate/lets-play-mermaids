@@ -15,6 +15,7 @@ import {
   applyCommandInterceptors,
   buildDialogueIsolationDirective,
   buildLoreVaultGateDirective,
+  buildMechanicsAuditSheet,
   buildTimePassageDirective,
   enforceNameLockOnNarration,
   isNightlyHalt,
@@ -83,7 +84,6 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-
     // ---- 2. Resolve the user's active AI key (BYOK, any provider) ----
     // The playthrough has an owner; we fetch their active encrypted key,
     // decrypt it via the SECURITY DEFINER function, and use it for this call.
@@ -130,7 +130,7 @@ Deno.serve(async (req: Request) => {
     }
 
     // ---- 3. Fetch dynamic context from Supabase ----
-    let ruleContents: Record<string, string> = {};
+    const ruleContents: Record<string, string> = {};
     let dailySaveLog = "";
     let configApexTarget = body.apexTarget;
     let kipActive = false;
@@ -220,22 +220,17 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // 1. Check if the Save Log already locked in today's Ocean Condition.
-    // The WEATHER LOCK enforces the Save Log's condition ONLY on daytime/Proceed
-    // turns. It must NEVER fire on Nightly Halt (which just rolled a fresh
-    // Markov weather) or Save turns — otherwise a stale Save Log line overrides
-    // the freshly rolled condition and the weather gets stuck across rerolled
-    // turns. Both matchers are AI-appended directive text, so anchor on those.
     // Check raw player intent BEFORE interceptors append directives
     // (prevents "[DAILY SAVE LOG]" inside Proceed's stamina guard from tripping isSaveRequest)
     const rawPlayerInput = body.playerInput;
     const isNightlyHaltTurn = isNightlyHalt(rawPlayerInput);
     const isSaveTurn = isSaveRequest(rawPlayerInput);
     const isSummaryTurn = isSummaryRequest(rawPlayerInput);
+    const isRegisterUpdateTurn = /\bupdate\s+(?:the\s+)?(?:grotto\s+)?register\b/i.test(rawPlayerInput);
 
     // ---- COMMAND INTERCEPTORS & STATE MACHINE ----
-    // Runs after dailySaveLog is loaded so Proceed can read Pressure Gauge directly from the Save Log.
-    const currentGameState = applyCommandInterceptors(body, dailySaveLog);
+    // Runs after dailySaveLog & grottoRegistry load so Proceed/Sleep can read Pressure & Offspring Quotas.
+    const currentGameState = applyCommandInterceptors(body, dailySaveLog, grottoRegistry);
     body.storyState["game_mode"] = currentGameState;
 
     const isProceedTurn =
@@ -251,19 +246,18 @@ Deno.serve(async (req: Request) => {
     const staminaPendingInSaveLog = /pending at Proceed/i.test(dailySaveLog);
 
     if (lockedSaveLogWeather && isProceedTurn) {
-      body.playerInput += `\n\n[WEATHER LOCK — ENFORCE SAVE LOG]: Today's Ocean Condition is already locked in the [DAILY SAVE LOG] as:   "${lockedSaveLogWeather}". You are STRICTLY FORBIDDEN from rolling or substituting a different weather condition (such as Plankton Bloom). Use "${lockedSaveLogWeather}" and its exact modifiers in your OOC block and narrative.`;
+      body.playerInput += `\n\n[WEATHER LOCK — ENFORCE SAVE LOG]: Today's Ocean Condition is already locked in the [DAILY SAVE LOG] as: "${lockedSaveLogWeather}". You are STRICTLY FORBIDDEN from rolling or substituting a different weather condition (such as Plankton Bloom). Use "${lockedSaveLogWeather}" and its exact modifiers in your OOC block and narrative.`;
     }
 
     if (staminaPendingInSaveLog && body.playerInput.includes("The player has typed Proceed")) {
       body.playerInput += `\n\n[STAMINA PENDING — ENFORCE SAVE LOG]: The [DAILY SAVE LOG] notes the -2 Morning Wake-Up stamina cost is still "pending at Proceed". Deduct the -2 morning cost exactly once this turn per the [STAMINA GUARD] and do not deduct it again.`;
     }
-    // Dialogue Isolation Gate: computed from the RAW player input (before any
-    // appended directives), appended only to the outgoing userPrompt, and never
-    // persisted — so the frozen system prefix stays byte-identical.
+
+    // Dialogue Isolation Gate: computed from RAW player input so appended backend tags never interfere.
     const dialogueGate =
       currentGameState === "ACTIVE" &&
       !body.playerInput.includes("[MANDATORY SYSTEM DIRECTIVE")
-        ? buildDialogueIsolationDirective(body.playerInput)
+        ? buildDialogueIsolationDirective(rawPlayerInput)
         : "";
 
     // 3. Inject Time Clock Telemetry ONLY during active gameplay turns
@@ -275,7 +269,7 @@ Deno.serve(async (req: Request) => {
       const timePacing = buildTimePassageDirective(
         body.conversationHistory ?? [],
         dailySaveLog,
-        body.playerInput,
+        rawPlayerInput,
       );
       body.playerInput += `\n\n${timePacing.directive}`;
     }
@@ -323,11 +317,11 @@ Deno.serve(async (req: Request) => {
 
     // ---- 5. Determine which summaries to include in the prompt ----
     // The current season is always included. Older seasons are included only
-    // when the player's input or current scene references that specific season/year.
+    // when the player's raw input or current scene references that specific season/year.
     const currentSeason = (body.storyState["current_season"] as string) ?? null;
     const currentYear = (body.storyState["current_year"] as number) ?? null;
 
-    const referenceText = `${body.playerInput} ${body.currentScene ?? ""}`.toLowerCase();
+    const referenceText = `${rawPlayerInput} ${body.currentScene ?? ""}`.toLowerCase();
 
     const summariesToInclude: NarrativeSummaryRow[] = [];
     const referencedSummaries: NarrativeSummaryRow[] = [];
@@ -351,18 +345,14 @@ Deno.serve(async (req: Request) => {
       const mentionsYear = referenceText.includes(yearPattern) || referenceText.includes(yearStr);
 
       // 2. Thematic / Entity Context Check (Smart Search)
-      // We scan the summary's content for major nouns, locations, or recurring plot words
-      // present in your current scene or input, even if you didn't name the season explicitly.
       const summaryContentLower = s.content.toLowerCase();
 
-      // Pull significant words from the current scene/input (ignoring tiny filler words)
       const significantWords = referenceText
         .split(/\W+/)
-        .filter((word) => word.length > 4); // Focus on words with 5+ letters (names, locations, nouns)
+        .filter((word) => word.length > 4);
 
       const matchingKeywordsCount = significantWords.filter((word) => summaryContentLower.includes(word)).length;
 
-      // If you explicitly name the season/year OR the scene shares 3+ major thematic keywords with that past summary
       if ((mentionsSeason && mentionsYear) || matchingKeywordsCount >= 3) {
         referencedSummaries.push(s);
       }
@@ -383,35 +373,32 @@ Deno.serve(async (req: Request) => {
     const plotWishlistQueued = extractQueuedSection(plotWishlist);
 
     // ---- 6. DYNAMIC RULE TOKEN PRUNING ----
-    // Loop through every loaded rule document and trim out sections that don't
-    // apply to the player's current stats, season, or recent AI narration.
-    // Package the shared pruning context once so both Zone 1 and Zone 2 use it
-  const pruningCtx = {
-    playerInput: body.playerInput,
-    currentScene: effectiveReq.currentScene,
-    dailySaveLog,
-    grottoRegistry,
-    grottoMap,
-    plotWishlistQueued,
-    conversationHistory: body.conversationHistory,
-    storyState: effectiveReq.storyState,
-    apexTarget: effectiveReq.apexTarget,
-    triadActive,
-  };
+    const pruningCtx = {
+      playerInput: body.playerInput,
+      currentScene: effectiveReq.currentScene,
+      dailySaveLog,
+      grottoRegistry,
+      grottoMap,
+      plotWishlistQueued,
+      conversationHistory: body.conversationHistory,
+      storyState: effectiveReq.storyState,
+      apexTarget: effectiveReq.apexTarget,
+      triadActive,
+    };
 
-  // Save an untouched copy of the raw rules so Zone 2 can pull on-demand templates/rivals
-  const rawRuleContents: Record<string, string> = { ...ruleContents };
+    // Save an untouched copy of the raw rules so Zone 2 can pull on-demand templates/rivals
+    const rawRuleContents: Record<string, string> = { ...ruleContents };
 
-  // ZONE 1: Prune for the day-frozen System Prompt (100% cache-stable prefix)
-  for (const [slug, content] of Object.entries(ruleContents)) {
-    ruleContents[slug] = pruneRulesByPlayerState(slug, content, pruningCtx);
-  }
+    // ZONE 1: Prune for the day-frozen System Prompt (100% cache-stable prefix)
+    for (const [slug, content] of Object.entries(ruleContents)) {
+      ruleContents[slug] = pruneRulesByPlayerState(slug, content, pruningCtx);
+    }
 
-  console.log(`worldLoreChars: ${ruleContents["lets-play-mermaids-world-lore"]?.length ?? 0}`);
+    console.log(`worldLoreChars: ${ruleContents["lets-play-mermaids-world-lore"]?.length ?? 0}`);
 
-  // ZONE 2: Build the Dynamic Turn Tail (empty "" on most normal turns;
-  // only populated on Save/Summary/Register, Rival arrival, or GM Q&A!)
-  const dynamicTurnTail = getDynamicTurnRules(rawRuleContents, pruningCtx);
+    // ZONE 2: Build the Dynamic Turn Tail (empty "" on most normal turns;
+    // only populated on Save/Summary/Register, Rival arrival, or GM Q&A!)
+    const dynamicTurnTail = getDynamicTurnRules(rawRuleContents, pruningCtx);
 
     // ---- Section 7. Build prompts and call the AI ----
     const systemPrompt = buildSystemPrompt(
@@ -425,6 +412,7 @@ Deno.serve(async (req: Request) => {
       activeExtras,
       { hardModeActive },
     );
+
     // Per-turn (cache-breaking) context — turn mode, Gentle Day, keyword-selected
     // summaries, live stats — goes ONLY into the outgoing user message tail.
     const perTurnTail = buildDynamicUserTail(
@@ -434,7 +422,8 @@ Deno.serve(async (req: Request) => {
       { currentSeason, currentYear },
       Boolean(body.gentleDay),
     );
-   // === [SEARCH: DEEPSEEK FLASH TUNING HOOK] ===
+
+    // === [SEARCH: DEEPSEEK FLASH TUNING HOOK] ===
     // Fires ONLY when deepseek-flash is active; appended to userPrompt (not systemPrompt)
     // so the frozen prefix cache stays 100% intact.
     const flashTuning = isDeepSeekFlash(effectiveReq.aiModel)
@@ -447,7 +436,18 @@ Deno.serve(async (req: Request) => {
         ? buildLoreVaultGateDirective(registryLocks)
         : "";
 
-    const userPrompt = `${buildUserPrompt(effectiveReq)}${dialogueGate ? `\n\n${dialogueGate}` : ""}${dynamicTurnTail}${perTurnTail}${loreVaultGate ? `\n\n${loreVaultGate}` : ""}${flashTuning ? `\n\n${flashTuning.extraSystemNote}` : ""}`;
+    // Batch 3 Authoritative Sheet: Pre-computed Glass Box Skill Modifiers,
+    // Centralized Dated Timers (+3d/+5d/+14d/+84d), and Offspring Feeding Quota.
+    const mechanicsAuditSheet = !isSummaryTurn
+      ? buildMechanicsAuditSheet(
+          grottoRegistry,
+          dailySaveLog,
+          effectiveReq.storyState,
+          isSaveTurn,
+        )
+      : "";
+
+    const userPrompt = `${buildUserPrompt(effectiveReq)}${dialogueGate ? `\n\n${dialogueGate}` : ""}${dynamicTurnTail}${perTurnTail}${loreVaultGate ? `\n\n${loreVaultGate}` : ""}${mechanicsAuditSheet ? `\n\n${mechanicsAuditSheet}` : ""}${flashTuning ? `\n\n${flashTuning.extraSystemNote}` : ""}`;
     const conversationMessages = buildConversationMessages(
       body.conversationHistory ?? [],
       userPrompt,
@@ -484,11 +484,14 @@ Deno.serve(async (req: Request) => {
     // ---- Section 8. Post-process the narration ----
     const data = await aiResponse!.json();
     const rawNarration: string = extractNarration(activeKey.provider, data).replace(SCENE_ANALYSIS_PATTERN, "").trim();
+    const isDocumentTurn = isSaveTurn || isSummaryTurn || isRegisterUpdateTurn;
+    const anatomyClean = isDocumentTurn ? rawNarration : enforceAquaticAnatomy(rawNarration);
+
     const narration: string = sanitizeMarkdownLayout(
       enforceNameLockOnNarration(
-        enforceAquaticAnatomy(rawNarration),
+        anatomyClean,
         registryLocks,
-        isSaveTurn || isSummaryTurn,
+        isDocumentTurn,
       ),
     );
 
