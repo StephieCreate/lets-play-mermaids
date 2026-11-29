@@ -308,9 +308,82 @@ export function buildDialogueIsolationDirective(rawPlayerInput: string): string 
  * CR 1 (Tier 1) = DC 12 | CR 3 = DC 14 | CR 5 (Tier 2) = DC 18
  * CR 10 = DC 22 | CR 15 (Tier 3) = DC 26 | CR 20 = DC 30
  */
-export function getDailyEncounter(roll: number, weatherModifier: number = 0): { name: string; baseDC: number; effectiveDC: number; description: string; dcVariable: boolean } {
-  // Enforce the Encounter Floor and Ceiling
-  const finalRoll = Math.max(1, Math.min(20, roll));
+// === [SEARCH: OCEANIC CALENDAR ENGINE] ===
+export type OceanSeason = "Spring" | "Summer" | "Fall" | "Winter";
+
+export interface OceanicDate {
+  season: OceanSeason;
+  day: number;
+  year: number;
+}
+
+const SEASON_ORDER: OceanSeason[] = ["Spring", "Summer", "Fall", "Winter"];
+const DAYS_PER_SEASON = 28;
+
+// Toggle to 12 if you want Roll 13 (Wandering Mer-folk) to count as a safe day for Pressure
+const PRESSURE_RESET_HOSTILE_MAX = 13;
+
+function normalizeSeasonName(raw?: string | null): OceanSeason {
+  const clean = (raw || "").trim().toLowerCase();
+  if (clean.startsWith("sum")) return "Summer";
+  if (clean.startsWith("fal") || clean.startsWith("aut")) return "Fall";
+  if (clean.startsWith("win")) return "Winter";
+  return "Spring";
+}
+
+export function parseCalendarDate(
+  dailySaveLog: string,
+  storyState?: Record<string, unknown>,
+): OceanicDate {
+  if (dailySaveLog) {
+    const m = dailySaveLog.match(
+      /\b(Spring|Summer|Fall|Autumn|Winter)\s*,?\s*Day\s*(\d+)\s*,?\s*Year\s*(\d+)/i,
+    );
+    if (m) {
+      return {
+        season: normalizeSeasonName(m[1]),
+        day: Math.max(1, Math.min(DAYS_PER_SEASON, parseInt(m[2], 10) || 1)),
+        year: Math.max(1, parseInt(m[3], 10) || 1),
+      };
+    }
+  }
+
+  return {
+    season: normalizeSeasonName(storyState?.["current_season"] as string),
+    day: Math.max(1, Math.min(DAYS_PER_SEASON, Number(storyState?.["current_day"]) || 1)),
+    year: Math.max(1, Number(storyState?.["current_year"]) || 1),
+  };
+}
+
+export function advanceCalendarDate(date: OceanicDate, daysToAdd = 1): OceanicDate {
+  const startTotal =
+    (date.year - 1) * (DAYS_PER_SEASON * 4) +
+    SEASON_ORDER.indexOf(date.season) * DAYS_PER_SEASON +
+    (date.day - 1);
+
+  const nextTotal = Math.max(0, startTotal + daysToAdd);
+  const year = Math.floor(nextTotal / (DAYS_PER_SEASON * 4)) + 1;
+  const dayOfYear = nextTotal % (DAYS_PER_SEASON * 4);
+  const season = SEASON_ORDER[Math.floor(dayOfYear / DAYS_PER_SEASON)];
+  const day = (dayOfYear % DAYS_PER_SEASON) + 1;
+
+  return { season, day, year };
+}
+
+export function formatCalendarDate(date: OceanicDate): string {
+  return `${date.season}, Day ${date.day}, Year ${date.year}`;
+}
+
+/**
+ * Server-Side Math (v5.14.1):
+ * Calculates encounter outcome & static base DC from the final clamped 1-20 roll.
+ * Ocean Conditions now impose Advantage/Disadvantage on rolls — never flat DC increases.
+ */
+export function getDailyEncounter(
+  roll: number,
+  _weatherModifier: number = 0,
+): { name: string; baseDC: number; effectiveDC: number; description: string; dcVariable: boolean } {
+  const finalRoll = Math.max(1, Math.min(20, Math.round(roll)));
 
   let name = "";
   let baseDC = 0;
@@ -319,113 +392,148 @@ export function getDailyEncounter(roll: number, weatherModifier: number = 0): { 
 
   if (finalRoll === 1) {
     name = "THE CANNIBALISTIC APEX (Lethal Encounter)";
-    baseDC = 20; // Fixed narrative gate for the Obedience Roll
-    description = "The Primary Mate intercepts a massive Cannibalistic Mer-folk. Player must roll Endurance or Evasion to obey a command to hide.";
+    baseDC = 20;
+    description =
+      "The Primary Mate intercepts a massive Cannibalistic Mer-folk. Player must roll Endurance or Evasion (DC 20) to obey a command to hide.";
   } else if (finalRoll >= 2 && finalRoll <= 4) {
     name = "THE PREDATOR THREAT (Tier-Scaled)";
-    baseDC = 0; // DC is looked up from the creature's CR, not a static number
+    baseDC = 0;
     dcVariable = true;
-    description = "A dangerous predator enters your territory. The species is determined by Dynamic Threat Scaling, not a fixed list: Tier 1 — local hunters (barracuda, reef shark, moray); Tier 2 — mid-sized threats (tiger shark, large squid); Tier 3 — true open-water hunters (great white, giant squid, leviathan). Look up the creature's CR using the Tier & CR Difficulty Model for the base DC — do NOT use a static DC. Required Evasion or Camouflage check. On failure, apply the Graduated Failure Ladder: only a Tier 3 predator or an Abyssal 1 carries the old Severe Injury result.";
+    description =
+      "A dangerous predator enters your territory. Choose a real-world species via Dynamic Threat Scaling and the Mimicry Threat Table, then look up its base DC from its CR (Tier & CR Difficulty Model — do NOT use a static DC). Required Evasion or Camouflage check. Apply the Graduated Failure Ladder on failure.";
   } else if (finalRoll >= 5 && finalRoll <= 7) {
     name = "ENVIRONMENTAL HAZARD (Survival)";
-    baseDC = 20; // Fixed environmental gate
-    description = "A sudden drop in oxygen, toxic bloom, or tremor. Requires Endurance or Perception.";
+    baseDC = 20;
+    description = "A sudden drop in oxygen, toxic bloom, or tremor. Requires Endurance or Perception (DC 20).";
   } else if (finalRoll >= 8 && finalRoll <= 10) {
     name = "RESOURCE COMPETITION (Foraging)";
-    baseDC = 14; // CR 3 Threat (slow scavengers)
-    description = "A rich feeding ground occupied by slow-moving scavenger sharks or small packs. If Primary Mate is present, they may trigger a bottleneck fetch quest.";
+    baseDC = 14;
+    description =
+      "A rich feeding ground occupied by slow-moving scavenger sharks or small packs. If Primary Mate is present, they may trigger a bottleneck fetch quest.";
   } else if (finalRoll >= 11 && finalRoll <= 12) {
     name = "HOSTILE MER-FOLK (Rivalry & Danger)";
-    baseDC = 20; // Mid-tier rival
-    description = "A dangerous, intelligent rival challenges you for resources or territory. They will taunt and speak. Requires Speed, Evasion, or Charm.";
+    baseDC = 20;
+    description =
+      "A dangerous, intelligent rival challenges you for resources or territory. They will taunt and speak. Requires Speed, Evasion, or Charm (DC 20).";
   } else if (finalRoll >= 13 && finalRoll <= 14) {
     name = "THE WANDERING MER-FOLK (Neutral / Trade)";
-    baseDC = 15; // De-escalation gate
-    description = "Transient nomads pass through. The Primary Mate will posture aggressively. Requires Charm to soothe the mate and negotiate a trade.";
+    baseDC = 15;
+    description =
+      "Transient nomads pass through. The Primary Mate will posture aggressively. Requires Charm (DC 15) to soothe the mate and negotiate a trade.";
   } else if (finalRoll >= 15 && finalRoll <= 16) {
     name = "THE GENTLE ENCOUNTER (Peaceful)";
-    baseDC = 10; // Optional playful gate
-    description = "A rare/endangered peaceful marine creature passes through. This is a Gentle Day permission slip—no survival check required.";
+    baseDC = 10;
+    description =
+      "A rare/endangered peaceful marine creature passes through. This is a Gentle Day permission slip — no survival check required (optional DC 10 Charm).";
   } else if (finalRoll >= 17 && finalRoll <= 19) {
     name = "TERRITORIAL MAINTENANCE (Nesting/Social)";
-    baseDC = 15; // Standard maintenance
-    description = "Grotto entrance is collapsing or a curious creature is moving in. Requires Nesting or Charm.";
-  } else if (finalRoll === 20) {
+    baseDC = 15;
+    description =
+      "Grotto entrance is collapsing or a curious creature is moving in. Requires Nesting or Charm (DC 15).";
+  } else {
     name = "RARE ABYSSAL FIND (The Jackpot)";
-    baseDC = 0; // No check required
-    description = "Pristine artifact or surprise visit. (Post-Day 7: triggers NPC encounter. Pre-Day 7: zero NPC presence).";
+    baseDC = 0;
+    description =
+      "Pristine artifact or surprise visit. (Post-Day 7: triggers NPC encounter. Pre-Day 7: zero NPC presence).";
   }
 
-  // Calculate the Effective DC (Base + Environment)
-  // Level bonus is NOT added here; the player adds that to their dice roll later.
-  const effectiveDC = baseDC > 0 ? baseDC + weatherModifier : 0;
-
-  return { name, baseDC, effectiveDC, description, dcVariable };
+  // v5.14.1: Environmental conditions apply Advantage/Disadvantage to the roll, NOT +DC.
+  return { name, baseDC, effectiveDC: baseDC, description, dcVariable };
 }
 
 /**
- * Server-Side Math: Calculates the Ocean Condition based on the season and a 1d10 roll.
+ * Server-Side Math (v5.14.1):
+ * Calculates the Ocean Condition using the Advantage/Disadvantage conversion map.
  */
 export function getOceanCondition(season: string, roll: number): { name: string; effect: string } {
-  // Trim + strip punctuation so season wording differences never fail lookup
   const currentSeason = season.trim().toLowerCase().replace(/[^a-z]/g, "");
   const normalizedRoll = Math.max(1, Math.min(10, Math.round(roll)));
 
-  if (currentSeason === 'spring') {
-    if (normalizedRoll <= 4) return { name: "Crystal Clear", effect: "Ideal visibility. Standard Evasion/Foraging." };
-    if (normalizedRoll <= 8) return { name: "Plankton Bloom", effect: "Murky water. Perception -5. Camouflage +5." };
-    return { name: "Current Surge", effect: "Strong flow. Endurance -5. Travel is difficult." };
+  if (currentSeason === "spring") {
+    if (normalizedRoll <= 4) return { name: "Crystal Clear", effect: "Standard conditions." };
+    if (normalizedRoll <= 8) {
+      return {
+        name: "Plankton Bloom",
+        effect: "Murky water. Advantage on Camouflage checks. Disadvantage on Perception checks.",
+      };
+    }
+    return {
+      name: "Current Surge",
+      effect: "Strong flow. Disadvantage on Endurance checks. Travel is difficult.",
+    };
   }
 
-  if (currentSeason === 'summer') {
+  if (currentSeason === "summer") {
     if (normalizedRoll <= 4) return { name: "Calm Blue", effect: "Standard conditions." };
-    if (normalizedRoll <= 8) return { name: "Thermal Layer", effect: "Speed +5, but heat causes rapid fatigue. All Stamina drains cost an additional -1 Stamina." };
-    return { name: "Surface Storm", effect: "Turbulence reaches the depths. Evasion -10 due to debris." };
+    if (normalizedRoll <= 8) {
+      return {
+        name: "Thermal Layer",
+        effect:
+          "Warm pockets. Advantage on Speed checks, but heat causes rapid fatigue. Any action that normally drains Stamina today costs an additional -1 Stamina.",
+      };
+    }
+    return {
+      name: "Surface Storm",
+      effect: "Turbulence reaches the depths. Disadvantage on Evasion checks due to debris.",
+    };
   }
 
-  if (currentSeason === 'fall' || currentSeason === 'autumn') {
+  if (currentSeason === "fall" || currentSeason === "autumn") {
     if (normalizedRoll <= 4) return { name: "Crisp/Cold", effect: "Standard conditions." };
-    if (normalizedRoll <= 8) return { name: "Migratory Crossing", effect: "Many predators in the area. Evasion Checks required for travel." };
-    return { name: "Abyssal Murk", effect: "Silt from the shelf clouds the water. Visibility zero." };
+    if (normalizedRoll <= 8) {
+      return {
+        name: "Migratory Crossing",
+        effect: "Many predators in the area. Disadvantage on Evasion checks made while traveling.",
+      };
+    }
+    return {
+      name: "Abyssal Murk",
+      effect: "Silt from the shelf clouds the water. Visibility zero. Disadvantage on Perception checks.",
+    };
   }
 
-  if (currentSeason === 'winter') {
-    if (normalizedRoll <= 6) return { name: "The Deep Chill", effect: "Cold water. Endurance -10. Must stay near the Grotto." };
-    return { name: "Silent Stillness", effect: "No currents. Sound travels further. Perception +10." };
+  if (currentSeason === "winter") {
+    if (normalizedRoll <= 6) {
+      return {
+        name: "The Deep Chill",
+        effect: "Cold water. Disadvantage on Endurance checks. Must stay near the Grotto.",
+      };
+    }
+    return {
+      name: "Silent Stillness",
+      effect: "No currents. Sound travels further. Advantage on Perception checks.",
+    };
   }
 
-  // Fallback just in case
   return { name: "Standard", effect: "Standard conditions." };
 }
 
-/**
- * Reads the active Pressure penalty from the Daily Save Log.
- * Markdown rules remain the sole authority on how Pressure builds or resets.
- */
-export function parsePressureFromSaveLog(saveLog: string): number {
+// === [SEARCH: PRESSURE GAUGE TABLE & RESET ENGINE] ===
+export function getPressurePenalty(pressureCount: number): number {
+  const count = Math.max(0, Math.floor(pressureCount));
+  if (count <= 2) return 0;
+  if (count >= 7) return 7;
+  return count; // 3 -> 3 (-3), 4 -> 4 (-4), 5 -> 5 (-5), 6 -> 6 (-6)
+}
+
+export function parsePressureCountFromSaveLog(saveLog: string): number {
   if (!saveLog) return 0;
 
-  // Grab only the value portion of the Pressure line
   const lineMatch = saveLog.match(
-    /\bpressure(?:\s+(?:gauge|penalty|level))?(?:\s*:\*{0,2}|\*{0,2}\s*:)\s*([^\n]+)/i
+    /\bpressure(?:\s+(?:gauge|penalty|level))?(?:\s*:\*{0,2}|\*{0,2}\s*:)\s*([^\n]+)/i,
   );
   if (!lineMatch) return 0;
 
   const line = lineMatch[1].trim();
-
-  // Explicit zero / cleared / none
   if (/^\*{0,2}\s*(?:none|n\/a|clear|cleared|reset|0\b)/i.test(line)) {
     return 0;
   }
 
-  // Case A: Starts with a number (e.g. "5 (Day 12...)", "-5", "−5", "**5**")
   const leadingNum = line.match(/^\*{0,2}\s*[+−-]?(\d+)/);
   if (leadingNum) {
     return parseInt(leadingNum[1], 10) || 0;
   }
 
-  // Case B: Label before number (e.g. "Active (−5 penalty on Day 13)")
-  // Only matches a signed penalty so it ignores numbers like "Day 12"
   const signedPenalty = line.match(/[−-](\d+)/);
   if (signedPenalty) {
     return parseInt(signedPenalty[1], 10) || 0;
@@ -434,22 +542,118 @@ export function parsePressureFromSaveLog(saveLog: string): number {
   return 0;
 }
 
+// Backward-compatible wrapper returning the exact encounter penalty magnitude (0, 3, 4, 5, 6, 7)
+export function parsePressureFromSaveLog(saveLog: string): number {
+  return getPressurePenalty(parsePressureCountFromSaveLog(saveLog));
+}
+
+export function resolvePressureAfterEncounter(
+  currentPressure: number,
+  finalModifiedRoll: number,
+): { nextPressure: number; nextPenalty: number; reset: boolean } {
+  const clamped = Math.max(1, Math.min(20, Math.round(finalModifiedRoll)));
+  const isDangerHit =
+    (clamped >= 1 && clamped <= 4) ||
+    (clamped >= 11 && clamped <= PRESSURE_RESET_HOSTILE_MAX);
+
+  if (isDangerHit) {
+    return { nextPressure: 0, nextPenalty: 0, reset: true };
+  }
+  const nextPressure = Math.max(0, Math.floor(currentPressure)) + 1;
+  return {
+    nextPressure,
+    nextPenalty: getPressurePenalty(nextPressure),
+    reset: false,
+  };
+}
+
+// === [SEARCH: APEX ABSENCE EVALUATOR] ===
+export interface ApexAbsenceVerdict {
+  status: "NOT_TRIGGERED" | "ABSENCE_CANCELLED" | "ABSENCE_ELIGIBLE";
+  reason: string;
+  directive: string;
+}
+
+export function evaluateApexAbsence(
+  rawRoll: number,
+  finalModifiedRoll: number,
+  dailySaveLog: string,
+  storyState: Record<string, unknown>,
+): ApexAbsenceVerdict {
+  const isAbsenceNumber =
+    rawRoll === 5 || rawRoll === 10 || rawRoll === 15 ||
+    finalModifiedRoll === 5 || finalModifiedRoll === 10 || finalModifiedRoll === 15;
+
+  if (!isAbsenceNumber) {
+    return {
+      status: "NOT_TRIGGERED",
+      reason: "Roll did not land on 5, 10, or 15.",
+      directive: "",
+    };
+  }
+
+  const reasons: string[] = [];
+
+  // 1. Mating Season / Frenzy active
+  const frenzyActive =
+    storyState["mating_season_active"] === true ||
+    storyState["frenzy_active"] === true ||
+    /\b(?:unmated\s+frenzy|nesting\s+frenzy|frenzy\s*:\s*active|in\s+season|mating\s+season\s*(?:active|day\s*[1-3]))\b/i.test(
+      dailySaveLog,
+    );
+  if (frenzyActive) reasons.push("Mating Season / Frenzy is active");
+
+  // 2. Gestation or Infant lockdown
+  const offspringPhase = String(storyState["offspring_phase"] || "").toLowerCase();
+  const lockdownActive =
+    ["gestation", "infant", "rescue"].includes(offspringPhase) ||
+    /\b(?:gestation\s+phase|pregnant|infant\s+phase|rescue\s+phase)\b/i.test(dailySaveLog);
+  if (lockdownActive) reasons.push("Gestation / Infant lockdown is active");
+
+  // 3. Final Modified Roll drops into 1–7 (Apex Threat or Environmental Hazard)
+  if (finalModifiedRoll >= 1 && finalModifiedRoll <= 7) {
+    reasons.push(
+      `Final Modified Encounter Roll is ${finalModifiedRoll} (1–7 threat/hazard overrides absence)`,
+    );
+  }
+
+  if (reasons.length > 0) {
+    const reason = reasons.join("; ");
+    return {
+      status: "ABSENCE_CANCELLED",
+      reason,
+      directive: `[APEX ABSENCE EVALUATOR — ABSENCE CANCELLED]: A 5/10/15 absence trigger was checked and CANCELLED (${reason}). The Primary Mate MUST remain present today.`,
+    };
+  }
+
+  return {
+    status: "ABSENCE_ELIGIBLE",
+    reason: `Roll ${rawRoll} (final ${finalModifiedRoll}) hit an absence trigger with no active lockdowns.`,
+    directive: `[APEX ABSENCE EVALUATOR — ABSENCE ELIGIBLE]: Roll ${rawRoll} (final ${finalModifiedRoll}) hit a 5/10/15 trigger with no active lockdowns (Mating/Frenzy/Gestation/Infant clear, final roll > 7). Check the active [Apex Plugin] — if this number triggers an absence for this Apex, run their absence override today.`,
+  };
+}
+
 /**
-- Runs the Nightly Halt (Markov weather), Day Start Anchor (Encounter Bag +
-- Proceed directive), Summary, Save, and Standby Roll blocks. Mutates
-- body.playerInput / body.storyState and returns the current game mode.
+ * Runs the Nightly Halt (Calendar Rollover + Markov weather), Day Start Anchor
+ * (Encounter Bag + Pressure + Absence + Proceed directive), Summary, Save,
+ * Maintenance Chat, and Cooperative 2-Die Standby Roll blocks.
  */
 export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""): string {
-  // Default to ACTIVE if no mode is currently set
   let currentGameState = (body.storyState["game_mode"] as string) ?? "ACTIVE";
 
   if (isNightlyHalt(body.playerInput)) {
     currentGameState = "WAITING COMMAND";
 
-    // --- THE MARKOV FRONT ALGORITHM (Replaces raw d10) ---
-    // Always a fresh random transition from true randomness (Math.random) —
-    // never a day-seeded hash, never a reuse of a stale weather value left in
-    // story_state by a deleted/rerolled message.
+    // --- 1. SERVER-SIDE CALENDAR ROLLOVER (28-day seasons, Winter 28 -> Spring 1 Year +1) ---
+    const todayDate = parseCalendarDate(dailySaveLog, body.storyState);
+    const tomorrowDate = advanceCalendarDate(todayDate, 1);
+    const tomorrowFormatted = formatCalendarDate(tomorrowDate);
+
+    body.storyState["current_season"] = tomorrowDate.season.toLowerCase();
+    body.storyState["current_day"] = tomorrowDate.day;
+    body.storyState["current_year"] = tomorrowDate.year;
+
+    // --- 2. THE MARKOV FRONT ALGORITHM (Uses TOMORROW'S rolled-over season!) ---
     const lastWeatherRoll = body.storyState["weather_roll"] as number | undefined;
     const hasValidLastRoll =
       typeof lastWeatherRoll === "number" &&
@@ -458,33 +662,23 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
       lastWeatherRoll <= 10;
     const lastWeather = ((body.storyState["last_weather"] as string) || "").trim().toLowerCase() || null;
     const lastStreak = (body.storyState["weather_streak"] as number) || 0;
-    const currentSeason = ((body.storyState["current_season"] as string) || "spring").trim().toLowerCase();
+    const tomorrowSeason = tomorrowDate.season.toLowerCase();
 
     let weatherRoll: number;
-
     if (hasValidLastRoll && lastWeatherRoll !== undefined) {
-      // Generate a gradual shift between -2 and +2
       const shift = Math.floor(Math.random() * 5) - 2;
       let candidate = lastWeatherRoll + shift;
-      // Bounce inward off the 1/10 edges instead of clamping onto the same state
       if (candidate < 1) candidate = 2 - candidate;
       if (candidate > 10) candidate = 20 - candidate;
       weatherRoll = candidate;
     } else {
-      // First day of the game (or an invalid/stale roll): true random starting point
       weatherRoll = Math.floor(Math.random() * 10) + 1;
     }
 
-    let weather = getOceanCondition(currentSeason, weatherRoll);
+    let weather = getOceanCondition(tomorrowSeason, weatherRoll);
 
-    // Anti-stickiness guard: uncommon/special conditions (Plankton Bloom,
-    // Surface Storm, Abyssal Murk, Thermal Layer, Migratory Crossing, Silent
-    // Stillness) repeat only with 15% weight, and NO condition may run a 3rd
-    // consecutive day — day 3 forces a transition to a different state.
     const isUncommonOrSpecial = (roll: number) =>
-      currentSeason === "winter" ? roll >= 7 : roll >= 5;
-    // last_weather is stored normalized (lowercase, trimmed) so comparisons are
-    // resilient to wording drift; the canonical mixed-case name is in weather_condition.
+      tomorrowSeason === "winter" ? roll >= 7 : roll >= 5;
     let weatherStreak = weather.name.toLowerCase() === lastWeather ? lastStreak + 1 : 1;
 
     if (
@@ -493,7 +687,7 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
     ) {
       for (let attempt = 0; attempt < 25; attempt++) {
         const reroll = Math.floor(Math.random() * 10) + 1;
-        const next = getOceanCondition(currentSeason, reroll);
+        const next = getOceanCondition(tomorrowSeason, reroll);
         if (next.name.toLowerCase() !== lastWeather) {
           weatherRoll = reroll;
           weather = next;
@@ -503,105 +697,96 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
       }
     }
 
-    // Save it to the story state so the frontend/database can see it
     body.storyState["weather_roll"] = weatherRoll;
     body.storyState["weather_condition"] = weather.name;
     body.storyState["weather_effect"] = weather.effect;
     body.storyState["last_weather"] = weather.name.trim().toLowerCase();
     body.storyState["weather_streak"] = weatherStreak;
 
-    // Explicitly hand the AI the final answer so it doesn't have to look it up
-   // === [SEARCH: NIGHTLY HALT BEDTIME VIGNETTE & FRIENDLY GM] ===
-    // Order matters here: Vignette FIRST -> "---" wall -> Weather & Friendly GM LAST.
-    // Putting the system wall at the bottom prevents the AI from leaking into tomorrow morning.
     body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE: The player has initiated the Nightly Halt.
+    [SERVER CALENDAR OVERRIDE]: Date rolls over from ${formatCalendarDate(todayDate)} to **${tomorrowFormatted}**. Use **${tomorrowFormatted}** verbatim.
     [SERVER MATH OVERRIDE]: Tomorrow's weather roll is ${weatherRoll} on 1d10 -> Condition: ${weather.name}. Effect: ${weather.effect}.
     [SAVE LOG WEATHER OVERWRITE]: Tomorrow's "Ocean Condition" is locked as "${weather.name} — ${weather.effect}". Do NOT recycle yesterday's weather.
 
     Follow this EXACT two-part structure and then STOP:
 
     PART 1 — CLOSING BEDTIME VIGNETTE (1–2 short paragraphs ONLY):
-    - If the player wrote bedtime roleplay (a nightmare, restlessness, sleepily seeking out the Primary Mate, etc.), respond directly to their scene as they drift off and show a brief, quiet glimpse of the Apex's reaction.
-    - If they kept it brief, give a quiet camera pan showing what the Apex does as the player sleeps (watching the entrance, pacing, settling closer) OR—only occasionally, when it feels earned—drop a subtle atmospheric tease of something moving in the dark outside that the character sleeps through.
-    - [NO MIND-READING GUARD]: NPCs cannot read unspoken thoughts or dreams; they may only react to observable physical cues (shivering, gill rhythm, distressed scent, shifting closer) or quoted dialogue.
-    - [FADE-TO-BLACK FENCE]: Stay strictly in TONIGHT. NEVER narrate dawn, waking up, morning light, or tomorrow's weather in prose. Do NOT print an OOC block, Stat Tracker, or dice rolls in Part 1.
+- If the player wrote bedtime roleplay (a nightmare, restlessness, sleepily seeking out the Primary Mate, etc.), respond directly to their scene as they drift off and show a brief, quiet glimpse of the Apex's reaction.
+- If they kept it brief, give a quiet camera pan showing what the Apex does as the player sleeps (watching the entrance, pacing, settling closer) OR—only occasionally, when it feels earned—drop a subtle atmospheric tease of something moving in the dark outside that the character sleeps through.
+- [NO MIND-READING GUARD]: NPCs cannot read unspoken thoughts or dreams; they may only react to observable physical cues (shivering, gill rhythm, distressed scent, shifting closer) or quoted dialogue.
+- [FADE-TO-BLACK FENCE]: Stay strictly in TONIGHT. NEVER narrate dawn, waking up, morning light, or tomorrow's weather in prose. Do NOT print an OOC block, Stat Tracker, or dice rolls in Part 1.
 
     PART 2 — HARD SYSTEM WALL & FRIENDLY MAINTENANCE WINDOW:
-    - Print a horizontal divider (---) right after the vignette.
-    - Print the Weather Calculation block using the exact server-provided values (${weatherRoll}, ${weather.name}, ${weather.effect}).
-    - Drop into your warm, co-conspiratorial GM persona (the player's biggest fan and story partner): react warmly in 1–2 brief sentences to today's events, optionally drop a tiny *Behind the Screen* peek into the Apex's lingering emotional state from today (STRICTLY ZERO SPOILERS for locked backstory, unreached bond tiers, or tomorrow's encounter), and invite the player to request their **Narrative Summary**, update their **Daily Save Log** / **Grotto Register**, chat OOC, or type **Proceed** whenever they are ready for morning.
-    - HARD STOP immediately after the Maintenance Window sign-off. Do NOT resume narrative gameplay.]`;
+- Print a horizontal divider (---) right after the vignette.
+- Print the Weather Calculation block using the exact server-provided values (${weatherRoll}, ${weather.name}, ${weather.effect}).
+- Drop into your warm, co-conspiratorial GM persona (the player's biggest fan and story partner): react warmly in 1–2 brief sentences to today's events, optionally drop a tiny *Behind the Screen* peek into the Apex's lingering emotional state from today (STRICTLY ZERO SPOILERS for locked backstory, unreached bond tiers, or tomorrow's encounter), state tomorrow's rolled-over date (**${tomorrowFormatted}**), and invite the player to request their **Narrative Summary**, update their **Daily Save Log** / **Grotto Register**, chat OOC, or type **Proceed** whenever they are ready for morning.
+- HARD STOP immediately after the Maintenance Window sign-off. Do NOT resume narrative gameplay.]`;
   }
 
   else if (isDayStartAnchor(body.playerInput)) {
     currentGameState = "ACTIVE";
 
-    // Look up tomorrow's weather from the state (or default to 0 if it wasn't saved)
-    // Normalized (trim + lowercase + punctuation stripped) so minor wording or
-    // punctuation differences in story state never fail the modifier lookup.
-    const weatherCondition =
-      ((body.storyState["weather_condition"] as string) || "Standard").trim().toLowerCase().replace(/[^a-z\s]/g, "");
-
-    // Determine the environmental penalty based on the known condition names
-    let weatherModifier = 0;
-    if (weatherCondition.includes("storm")) weatherModifier = 5;
-
-    // --- THE ENCOUNTER BAG ALGORITHM (Replaces raw d20) ---
-    // 1. Retrieve the bag from state, or default to an empty array
+    // --- 1. ENCOUNTER BAG ALGORITHM ---
     let encounterBag = (body.storyState["encounter_bag"] as number[]) || [];
-
-    // 2. If empty (Day 1 or bag depleted), generate a new 1-20 deck and shuffle
     if (encounterBag.length === 0) {
       encounterBag = Array.from({ length: 20 }, (_, i) => i + 1);
-
-      // Fisher-Yates Shuffle
       for (let i = encounterBag.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [encounterBag[i], encounterBag[j]] = [encounterBag[j], encounterBag[i]];
       }
     }
 
-    // 3. Draw the top number
     const rawRoll = encounterBag.pop()!;
-
-    // 4. Save the smaller bag back to state for tomorrow
     body.storyState["encounter_bag"] = encounterBag;
 
-    // 5. Read active Pressure penalty directly from the Daily Save Log (0 if none)
-    const pressurePenalty = parsePressureFromSaveLog(dailySaveLog);
+    // --- 2. PRESSURE TABLE LOOKUP, CLAMPING (1–20), & POST-ROLL RESET ---
+    const currentPressureCount = parsePressureCountFromSaveLog(dailySaveLog);
+    const pressurePenalty = getPressurePenalty(currentPressureCount);
     const finalRoll = Math.max(1, Math.min(20, rawRoll - pressurePenalty));
+    const pressureResult = resolvePressureAfterEncounter(currentPressureCount, finalRoll);
 
-    // Mirror what was applied this morning for reference/debugging
+    body.storyState["pressure_count"] = currentPressureCount;
     body.storyState["pressure_penalty"] = pressurePenalty;
+    body.storyState["next_pressure_count"] = pressureResult.nextPressure;
     body.storyState["encounter_roll"] = finalRoll;
 
-    // The backend does the math!
-    const encounter = getDailyEncounter(finalRoll, weatherModifier);
+    // --- 3. ENCOUNTER & APEX ABSENCE EVALUATION ---
+    const encounter = getDailyEncounter(finalRoll);
+    const absenceVerdict = evaluateApexAbsence(rawRoll, finalRoll, dailySaveLog, body.storyState);
+    const activeWeatherName = (body.storyState["weather_condition"] as string) || "Standard";
+    const activeWeatherEffect = (body.storyState["weather_effect"] as string) || "Standard conditions.";
 
     const dcInstruction = encounter.dcVariable
-      ? `Determine the creature's CR via Dynamic Threat Scaling based on the player's Global Level, look up its base DC using the Tier & CR Difficulty Model, then add the environmental modifier${weatherModifier > 0 ? ` (+${weatherModifier})` : ` (none)`}. Do NOT use a static DC. Required Evasion or Camouflage check. Apply the Graduated Failure Ladder on failure — only a Tier 3 predator or an Abyssal 1 carries the old Severe Injury result.`
+      ? `Determine the creature's CR via Dynamic Threat Scaling based on the player's Global Level, and use that CR's base DC from the Tier & CR Difficulty Model (do NOT use a static DC and do NOT add a flat weather DC shift). Apply **Advantage/Disadvantage** from today's Ocean Condition (${activeWeatherName}: ${activeWeatherEffect}) to the roll instead. Required Evasion or Camouflage check. Apply the Graduated Failure Ladder on failure.`
       : encounter.effectiveDC > 0
-        ? `The backend has calculated the Effective DC for this encounter: **DC ${encounter.effectiveDC}** (Base ${encounter.baseDC} + Env ${weatherModifier}). The player's Level Bonus does NOT increase this DC.`
+        ? `The backend has locked the Effective DC for this encounter at **DC ${encounter.effectiveDC}** (Base ${encounter.baseDC}; Ocean Conditions apply Advantage/Disadvantage to the roll, NOT +DC; fixed narrative gates ignore environmental Advantage/Disadvantage). The player's Level Bonus applies to the ROLL only.`
         : `No survival check is required for this encounter.`;
 
     const dcRecalc = encounter.dcVariable
-      ? `The AI MUST look up the creature's CR and calculate the DC using the Tier & CR Difficulty Model — do NOT copy a static number.`
+      ? `The AI MUST look up the creature's CR and use that base DC — do NOT copy a static number or add flat weather DC.`
       : `The AI MUST NOT recalculate the DC.`;
 
-    const rollBreakdown = pressurePenalty > 0
-      ? `raw bag draw ${rawRoll} − Pressure Penalty ${pressurePenalty} = modified ${finalRoll}`
-      : `raw bag draw ${rawRoll} (Pressure Penalty: 0) = modified ${finalRoll}`;
+    const rollBreakdown =
+      pressurePenalty > 0
+        ? `raw bag draw ${rawRoll} − Pressure Penalty ${pressurePenalty} (from Pressure ${currentPressureCount}) = clamped final ${finalRoll}`
+        : `raw bag draw ${rawRoll} (Pressure ${currentPressureCount} → Penalty 0) = final ${finalRoll}`;
+
+    const pressureUpdateLine = pressureResult.reset
+      ? `[PRESSURE UPDATE]: Final modified roll (${finalRoll}) hit a danger bracket → Pressure RESETS to **0** (Penalty: 0) after this encounter resolves.`
+      : `[PRESSURE UPDATE]: Final modified roll (${finalRoll}) is a safe day → Pressure climbs from ${currentPressureCount} to **${pressureResult.nextPressure}** (Next Penalty: ${pressureResult.nextPenalty > 0 ? `-${pressureResult.nextPenalty}` : "0"}).`;
 
     body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE: The player has typed Proceed.
-    [SERVER MATH OVERRIDE]: The backend has rolled ${rollBreakdown} on the 1d20 for the Morning Encounter.
+    [SERVER MATH OVERRIDE]: The backend has rolled ${rollBreakdown} on 1d20 for the Morning Encounter.
     The resulting encounter is: ${encounter.name}.
     ${encounter.description}
     ${dcInstruction}
+    ${pressureUpdateLine}
+    ${absenceVerdict.directive ? `\n    ${absenceVerdict.directive}` : ""}
 
     Resume Mode B Narrative Gameplay by generating the morning scene using these exact server-provided facts. ${dcRecalc}
-    [SEQUENCING GATE]: You must present the encounter and then IMMEDIATELY STOP. Do NOT narrate the player's reaction, do NOT resolve the survival check, and do NOT move the player. End your response by asking the player what they do.
-    [STAMINA GUARD]: Inspect the [DAILY SAVE LOG]. Deduct the -2 Morning Wake-Up stamina cost ONLY ONCE. If the Save Log says "(-2 pending at Proceed)", deduct -2 now. If the Save Log ALREADY deducted the -2 morning cost when saving, DO NOT deduct it a second time!
-    [FORMATTING LOCK]: You MUST include the exact "Stat Tracker: Stm [X/10]..." line inside your OOC block, reflecting the accurate morning stamina.]`;
+    [SEQUENCING GATE]: Present the encounter arriving and IMMEDIATELY STOP. Do NOT narrate the player's reaction, do NOT resolve the survival check, and do NOT move the player. End by asking the player what they do.
+    [STAMINA GUARD]: Inspect the [DAILY SAVE LOG]. Deduct the -2 Morning Wake-Up stamina cost ONLY ONCE (or -1 if hazard-mitigated, -3 if Infant/Aftermath applies). If the Save Log says "(-2 pending at Proceed)", deduct it now and print the exact Stamina Audit line in [SYSTEM CALCULATION]. If already deducted, DO NOT deduct twice!
+    [FORMATTING LOCK]: Include the exact "Stat Tracker: Stm [X/10]..." line inside your OOC block reflecting the accurate morning stamina.]`;
   }
 
   else if (isSummaryRequest(body.playerInput)) {
@@ -609,41 +794,60 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
   }
 
   else if (isSaveRequest(body.playerInput)) {
-    // Flip the initialization flag so the Hard-State armor engages for the rest of the game
     body.storyState["files_initialized"] = true;
 
-    body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE FOR DAILY SAVE LOG]:\nThe player has commanded a save. You MUST output an updated Daily Save Log capturing all events, wound penalties, supplies consumed, and time progression. Format strictly according to Tab 2 specifications in a clean Markdown code block with zero conversational filler.\n[SAVE LOG WEATHER OVERWRITE]: Write the "Ocean Condition" line using the server-locked condition for the CURRENT day — "${(body.storyState["weather_condition"] as string) || "Standard"}" — exactly as provided in story state. Do NOT recycle a previous day's weather into the Save Log.\n[STAMINA TIMING LOCK]: Apply ONLY overnight rest/healing/thermal quartz bonuses. You are STRICTLY FORBIDDEN from deducting the -2 Morning Wake-Up Stamina cost during Save Log generation. Record the player's rested Stamina and write "(-2 pending at Proceed)" next to it.`;
+    const nextPressure = body.storyState["next_pressure_count"];
+    const pressureSaveLock =
+      typeof nextPressure === "number"
+        ? `\n[SAVE LOG PRESSURE OVERWRITE]: Set the Pressure field to **${nextPressure}** (Encounter Penalty: ${getPressurePenalty(nextPressure) > 0 ? `-${getPressurePenalty(nextPressure)}` : "0"}) based on today's resolved encounter.`
+        : "";
+
+    body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE FOR DAILY SAVE LOG]:\nThe player has commanded a save. You MUST output an updated Daily Save Log capturing all events, wound penalties, supplies consumed, and time progression. Format strictly according to Tab 2 specifications in a clean Markdown code block with zero conversational filler.\n[SAVE LOG WEATHER OVERWRITE]: Write the "Ocean Condition" line using the server-locked condition for the CURRENT day — "${(body.storyState["weather_condition"] as string) || "Standard"} — ${(body.storyState["weather_effect"] as string) || "Standard conditions."}" — exactly as provided in story state. Do NOT recycle a previous day's weather.${pressureSaveLock}\n[STAMINA TIMING LOCK]: Apply ONLY overnight rest/healing/fire quartz bonuses. You are STRICTLY FORBIDDEN from deducting the -2 Morning Wake-Up Stamina cost during Save Log generation. Record the player's rested Stamina and write "(-2 pending at Proceed)" next to it.`;
   }
 
-    // === [SEARCH: MAINTENANCE WINDOW OOC GM CHAT] ===
-  // === (Strict DNA Test): only runs while the game is paused in WAITING COMMAND
   else if (currentGameState === "WAITING COMMAND") {
-    // Check if the player is asking for a clean Grotto Register update so we don't add chatty filler to it
     const isRegisterUpdate = /\bupdate\s+(?:the\s+)?(?:grotto\s+)?register\b/i.test(body.playerInput);
 
-    // ! (Dominant White masking switch): "!isRegisterUpdate" means "is NOT a register update"
     if (!isRegisterUpdate) {
       body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE — MAINTENANCE WINDOW GM CHAT]:
       The game is currently paused in the Maintenance Window (between days). Stay in your warm, supportive, co-conspiratorial GM persona—you are the player's biggest fan helping them build the richest story possible.
-      - Answer their OOC questions, brainstorm ideas, react to today's story beats, or share grounded, non-spoiler *Behind the Screen* hints about the Apex's current headspace based ONLY on what has already happened in play.
-      - STRICT NO-SPOILER RULE: Never reveal locked backstory, unreached Bond-tier secrets, scripted twists, or tomorrow's encounter.
-      - MORNING LOCK: Do NOT generate live gameplay prose, do NOT advance into morning, and do NOT print a Stat Tracker. Remind them lightly (only if natural) that they can save, summarize, keep chatting, or type **Proceed** whenever they're ready to wake up.`;
+- Answer their OOC questions, brainstorm ideas, react to today's story beats, or share grounded, non-spoiler *Behind the Screen* hints about the Apex's current headspace based ONLY on what has already happened in play.
+- STRICT NO-SPOILER RULE: Never reveal locked backstory, unreached Bond-tier secrets, scripted twists, or tomorrow's encounter.
+- MORNING LOCK: Do NOT generate live gameplay prose, do NOT advance into morning, and do NOT print a Stat Tracker. Remind them lightly (only if natural) that they can save, summarize, keep chatting, or type **Proceed** whenever they're ready to wake up.`;
     }
   }
-    
-  // --- THE APP-INJECTED STANDBY ROLL (Universal Backend Protocol) ---
+
+  // --- ACTIVE GAMEPLAY STANDBY ROLLS (v5.14.1 Cooperative Advantage/Disadvantage + Arrival Roll) ---
   else if (currentGameState === "ACTIVE") {
-    // 1. Do Not Disturb Rule: Check if the player already provided a manual roll
     const hasManualRoll = /\b(d20|roll|rolled)\s*[:=]?\s*\d+|\(\(d20\s*=\s*\d+\)\)/i.test(body.playerInput);
+    const actionCandidateRegex =
+      /\b(attack|strike|bite|dodge|evade|flee|hide|sneak|swim|chase|forage|hunt|search|build|craft|dig|heal|sing|avoid|restrain|lunge|climb|pry|scavenge|track|leap|dart|patrol|explore|inspect|investigate|convince|persuade|soothe|calm)\b/i;
 
-    // 2. High-Confidence Action Verb Scan
-    const actionCandidateRegex = /\b(attack|strike|bite|dodge|evade|flee|hide|sneak|swim|chase|forage|hunt|search|build|craft|dig|heal|sing|avoid|restrain|lunge|climb|pry|scavenge|track|leap|dart)\b/i;
+    const oceanDie = Math.floor(Math.random() * 20) + 1;
 
-    if (!hasManualRoll && actionCandidateRegex.test(body.playerInput)) {
+    if (hasManualRoll) {
+      // Player supplied their own d20; supply only the server-rolled Ocean's Die for Advantage/Disadvantage
+      body.playerInput += `\n\n((OCEAN_ROLL d20=${oceanDie}))\n[SYSTEM_RULE — COOPERATIVE OCEAN DIE]: The player supplied a manual d20. Run the Check Gate first. If the check has **Advantage** or **Disadvantage** (and is NOT a fixed narrative gate), use **${oceanDie}** as The Ocean's Roll alongside the player's die (take higher for Advantage, lower for Disadvantage). If it is a Standard single roll or no check is needed, ignore ((OCEAN_ROLL d20=${oceanDie})).`;
+    } else if (actionCandidateRegex.test(body.playerInput)) {
       const standbyRoll = Math.floor(Math.random() * 20) + 1;
+      body.playerInput += `\n\n((APP_ROLL d20=${standbyRoll} | OCEAN_ROLL d20=${oceanDie}))\n[SYSTEM_RULE — STANDBY ROLL PROTOCOL]: The backend pre-supplied standby dice (Player Die: ${standbyRoll}, Ocean's Die: ${oceanDie}) because no manual roll was provided. This is NOT intent to force a check.\n1. Run the Check Gate first. If no uncertain outcome exists, IGNORE both dice completely.\n2. If a Standard check is required, set Base DC first and use **${standbyRoll}** as the RNG Seed.\n3. If **Advantage** or **Disadvantage** applies (and it is NOT a fixed narrative gate), use **${standbyRoll}** as Player's Roll and **${oceanDie}** as The Ocean's Roll (take higher for Advantage, lower for Disadvantage).`;
+    }
 
-      // 3. Inject the standby token and handling instructions
-      body.playerInput += `\n\n((APP_ROLL d20=${standbyRoll}))\n[SYSTEM_RULE — STANDBY ROLL PROTOCOL]: The backend detected an action verb and pre-supplied a standby roll of ${standbyRoll} because the player did not provide a manual roll. This is NOT player intent to force a check. Follow this strict order:\n1. Run the Check Gate first. If the action has no meaningful uncertain outcome (e.g., casual swimming or safe conversation), IGNORE ((APP_ROLL d20=${standbyRoll})) completely and do NOT print a [SYSTEM CALCULATION] block.\n2. If a check IS required, set the Effective DC based on the threat/action BEFORE applying this number, then use ${standbyRoll} as the RNG Seed in Block 1 and note in Block 2 (OOC) that the app supplied the standby roll.`;
+    // Standby Location Arrival Encounter (supports Tier 2 #6: distinct Arrival Roll + Overlap Limit)
+    const isTravelArrivalCandidate =
+      /\b(swim\s+(?:to|toward|into|east|west|north|south|out)|head\s+(?:to|toward|into|out)|travel\s+to|explore|venture\s+(?:out|into)|arrive\s+at|reach\s+the)\b/i.test(
+        body.playerInput,
+      );
+
+    if (isTravelArrivalCandidate) {
+      const arrivalRaw = Math.floor(Math.random() * 20) + 1;
+      const pressurePen = parsePressureFromSaveLog(dailySaveLog);
+      const arrivalModified = Math.max(1, Math.min(20, arrivalRaw - pressurePen));
+      const arrivalNightModified = Math.max(1, Math.min(20, arrivalRaw - Math.max(pressurePen, 5)));
+      const dayEncounter = getDailyEncounter(arrivalModified);
+      const nightEncounter = getDailyEncounter(arrivalNightModified);
+
+      body.playerInput += `\n\n[STANDBY LOCATION ARRIVAL ROLL — USE ONLY ON NEW LOCATION / OUTER ZONE ARRIVAL]:\nIf (and ONLY if) the player arrives at a distinct new location or Outer Zone this turn (per the Location Arrival Roll rule; ignore completely if staying in the same area or no arrival occurs):\n- Daytime Arrival: raw ${arrivalRaw}${pressurePen > 0 ? ` − Pressure ${pressurePen}` : ""} = **${arrivalModified}** → **${dayEncounter.name}** (${dayEncounter.dcVariable ? "CR-based DC" : dayEncounter.effectiveDC > 0 ? `Base DC ${dayEncounter.effectiveDC}` : "No check"}).\n- If arriving at Night (Encounter Overlap Limit — harshest modifier only): raw ${arrivalRaw} − ${Math.max(pressurePen, 5)} = **${arrivalNightModified}** → **${nightEncounter.name}** (night survival check rolled with **Disadvantage**).\nPresent the arrival encounter and HALT; do not resolve the player's reaction.`;
     }
   }
 
