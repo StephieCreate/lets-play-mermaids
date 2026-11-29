@@ -20,6 +20,10 @@ import {
   isSummaryRequest,
 } from "./gameMechanics.ts";
 import {
+  isDeepSeekFlash,
+  getDeepSeekFlashTuning,
+} from "./deepseekFlash.ts";
+import {
   buildConversationMessages,
   buildDynamicUserTail,
   buildSystemPrompt,
