@@ -9,10 +9,15 @@ export interface DeepSeekFlashTuning {
 }
 
 // === [SEARCH: FLASH MODEL DETECTOR] ===
-// Pure function (DNA test): returns true ONLY when the player is running deepseek-flash
+// Pure function (DNA test): returns true ONLY when the player is running deepseek-flash (or legacy Flash aliases)
 export function isDeepSeekFlash(model?: string | null): boolean {
   if (!model) return false;
-  return model.trim().toLowerCase() === "deepseek-flash";
+  const normalized = model.trim().toLowerCase();
+  return (
+    normalized === "deepseek-flash" ||
+    normalized === "deepseek-v4-flash" ||
+    normalized === "deepseek-v4-flash-vision-exp"
+  );
 }
 
 // === [SEARCH: SAVE TURN DETECTOR] ===
@@ -24,12 +29,15 @@ export function isSaveOrMaintenanceInput(playerInput?: string | null): boolean {
 }
 
 // === [SEARCH: FLASH NORMAL RP RAIL] ===
-// Constant (const — locked allele): stops Flash from over-policing, over-explaining, or inventing hoops
+// Constant (const — locked allele): stops Flash from over-policing, inventing hoops, or chaining run-on sentences
 const FLASH_RP_RAIL = `
-[MODEL TUNING — DEEPSEEK FLASH PACING RAIL]
+[MODEL TUNING — DEEPSEEK FLASH PACING & PROSE RAIL]
 - Follow the active rules cleanly without over-explaining, over-auditing, or inventing extra mechanical hoops.
 - Never argue with or stall explicit player agency. Honor declared actions, travel, and scene exits directly.
 - Keep rolls, difficulty, and consequences strictly proportional to the scene — do not overcompensate or pad mechanics.
+- NO RUN-ON CHAINS: Never glue more than two clauses together with ", and" in a single sentence. Split ", and" splices into clean, separate sentences.
+- SENTENCE RHYTHM: Never stack three long sentences (20+ words) in a row. After a rolling sensory sentence, drop into one or two short, blunt declarative sentences (4–12 words) to give the scene impact and breath.
+- DECISIVE VERBS (MODULE 5): Strictly ban filter words — never write "seems," "seeming," "appears," "appearing," "tries to," or "as if." State the physical action directly.
 `.trim();
 
 // === [SEARCH: FLASH SAVE AUDIT OVERRIDE] ===
