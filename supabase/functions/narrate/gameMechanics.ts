@@ -27,17 +27,17 @@ export const isSaveRequest = (text: string) => {
 
 export const isDayStartAnchor = (text: string) => {
   const lower = text.trim().toLowerCase();
-  return lower === 'proceed' || lower.startsWith('proceed ') || lower.startsWith('proceed.') ||
-    lower.startsWith('proceed!') || lower.startsWith('proceed:') ||
-    lower.includes('proceed to morning') || lower.includes('proceed with morning') ||
-    lower.includes('proceed to next day') || lower.startsWith('load save game') ||
-    lower.startsWith('load save') || lower.startsWith('load game') ||
-    lower.startsWith('resume game') || lower.startsWith('resume from save') ||
-    lower.includes('load save game') || lower.includes('load save') ||
-    lower.startsWith('start game') || lower.startsWith('start the game') ||
-    lower.startsWith('begin game') || lower.startsWith('begin the game') ||
-    lower.startsWith("let's play") || lower.startsWith('lets play') || lower === 'start' ||
-    lower.includes('start game') || lower.includes('start the game') || lower.includes('begin game');
+  return lower === "proceed" || lower.startsWith("proceed ") || lower.startsWith("proceed.") ||
+    lower.startsWith("proceed!") || lower.startsWith("proceed:") ||
+    lower.includes("proceed to morning") || lower.includes("proceed with morning") ||
+    lower.includes("proceed to next day") || lower.startsWith("load save game") ||
+    lower.startsWith("load save") || lower.startsWith("load game") ||
+    lower.startsWith("resume game") || lower.startsWith("resume from save") ||
+    lower.includes("load save game") || lower.includes("load save") ||
+    lower.startsWith("start game") || lower.startsWith("start the game") ||
+    lower.startsWith("begin game") || lower.startsWith("begin the game") ||
+    lower.startsWith("let's play") || lower.startsWith("lets play") || lower === "start" ||
+    lower.includes("start game") || lower.includes("start the game") || lower.includes("begin game");
 };
 
 // === [SEARCH: BEDTIME / NIGHTLY HALT DETECTOR] ===
@@ -46,16 +46,13 @@ export const isNightlyHalt = (text: string) => {
   const lower = text.trim().toLowerCase();
 
   // Negation Guard: stops accidental triggers if the player is still awake
-  // (e.g., "I'm too shaken to go to sleep yet" or "Before I go to sleep, I check the cave")
   const isNotSleepingYet =
     /\b(before\s+i\s+(?:go\s+to\s+)?sleep|too\s+\w+\s+to\s+(?:go\s+to\s+)?sleep|can'?t\s+(?:go\s+to\s+)?sleep|unable\s+to\s+sleep|won'?t\s+(?:go\s+to\s+)?sleep|not\s+(?:ready\s+to\s+|going\s+to\s+)?sleep|don'?t\s+want\s+to\s+sleep)\b/i.test(
-      lower
+      lower,
     );
 
-  // If the player explicitly says they aren't sleeping yet, stop here and return false
   if (isNotSleepingYet) return false;
 
-  // || (Dominant Agouti "OR" gate): if ANY single phrase below shows up, trigger Nightly Halt
   return (
     lower === "i go to sleep" ||
     lower.startsWith("i go to sleep") ||
@@ -84,7 +81,7 @@ export const isNightlyHalt = (text: string) => {
 /**
  * Backend Time Clock Telemetry for the 6-phase ladder:
  * Morning -> Late Morning -> Noon -> Afternoon -> Evening -> Night (~35 turns/day)
- * Works WITH the Markdown Living Clock, Slow Clock, and Travel Route rules.
+ * Works WITH the Markdown Living Clock, Slow Clock, Travel Route, and Player-Initiated Transition rules.
  */
 export function buildTimePassageDirective(
   conversationHistory: Array<{ role: string; content: string }>,
@@ -111,7 +108,7 @@ export function buildTimePassageDirective(
   };
 
   const narratorMsgs = (conversationHistory || []).filter(
-    (m) => m.role === "assistant" || m.role === "narrator"
+    (m) => m.role === "assistant" || m.role === "narrator",
   );
   const totalDayTurns = narratorMsgs.length + 1;
 
@@ -126,7 +123,7 @@ export function buildTimePassageDirective(
     }
   } else {
     const savePhase = dailySaveLog.match(
-      /Year\s+\d+\s*[-—]\s*(Late\s+Morning|Morning|Noon|Midday|Afternoon|Evening|Dusk|Night)/i
+      /Year\s+\d+\s*[-—]\s*(Late\s+Morning|Morning|Noon|Midday|Afternoon|Evening|Dusk|Night)/i,
     );
     if (savePhase) {
       currentPhase = normalizePhase(savePhase[1]) ?? "Morning";
@@ -150,17 +147,17 @@ export function buildTimePassageDirective(
   // 3. Detect Player-Initiated Transition FIRST (supersedes Slow Clock & Living Clock)
   const isPlayerExitIntent =
     /\b(ready\s+to\s+move(\s+on)?|move\s+on|move\s+forward|skip\s+ahead|skip\s+to\s+arrival|done\s+with\s+this\s+scene|leave\s+the\s+grotto|let'?s\s+go|let'?s\s+travel|travel\s+forward)\b/i.test(
-      playerInput
+      playerInput,
     );
 
   const isTravelIntent =
     /\b(swim\s+(?:back|home|to|toward|east|west|north|south)|head\s+(?:back|home|to|toward)|travel\s+to|return\s+to\s+the\s+grotto|leave\s+for|journey\s+to|skip\s+to\s+arrival)\b/i.test(
-      playerInput
+      playerInput,
     );
 
   const isQuietMoment =
     /\b(cuddle|curl\s+up|groom|grooming|nestle|whisper|rest\s+against|lean\s+against|hold\s+(?:him|her|them)|quietly|stillness|nuzzle|stroke|pet|stay\s+close)\b/i.test(
-      playerInput
+      playerInput,
     );
 
   // 4. Night Phase Lock + Nightfall Threat Reminder (v5.14.1 Disadvantage)
@@ -220,32 +217,16 @@ export function buildTimePassageDirective(
   };
 }
 
-  if (currentTurnInPhase <= 7) {
-    return {
-      currentPhase,
-      turnsInPhase,
-      totalDayTurns,
-      directive: `[TIME CLOCK TELEMETRY — LIVING CLOCK WINDOW (Turn ${currentTurnInPhase} of ~6 in ${currentPhase} | Day Turn #${totalDayTurns} of ~35)]: You are in the ideal 5–7 turn window for **${currentPhase}**. Run the End-of-Response Audit: if a meaningful beat (encounter, survival check, foraging, repair, or extended exchange) closes on this turn, ADVANCE Time Clock to **${nextPhase}** with subtle water/light cues. If mid-beat or in a Quiet Moment, hold at **${currentPhase}**.`,
-    };
-  }
-
-  return {
-    currentPhase,
-    turnsInPhase,
-    totalDayTurns,
-    directive: `[TIME CLOCK TELEMETRY — LIVING CLOCK ALERT (Turn ${currentTurnInPhase} in ${currentPhase} | Day Turn #${totalDayTurns} of ~35)]: **${currentPhase}** has lasted ${currentTurnInPhase} turns. Run the End-of-Response Audit: unless the player is actively inside a [SLOW CLOCK] Quiet Moment or split-second combat, transition the ambient light/current and ADVANCE Time Clock to **${nextPhase}** on this turn.`,
-  };
-}
-
 /**
  * Dialogue Isolation Gate (No Mind-Reading): a turn-level, cache-safe directive
  * appended ONLY to the outgoing user prompt. Never saved, never in systemPrompt.
  */
 export function buildDialogueIsolationDirective(rawPlayerInput: string): string {
   // 1. Strip appended directives and OOC brackets before scanning.
-  let clean = rawPlayerInput
+  const clean = rawPlayerInput
     .replace(/\n?\[MANDATORY SYSTEM DIRECTIVE[\s\S]*$/i, "")
-    .replace(/\n?\(\(APP_ROLL[^)]*\)\)/gi, "")
+    .replace(/\n?\[STANDBY LOCATION ARRIVAL ROLL[\s\S]*$/i, "")
+    .replace(/\n?\(\((?:APP_ROLL|OCEAN_ROLL)[^)]*\)\)[\s\S]*$/i, "")
     .replace(/\n?\[WEATHER LOCK[^\]]*\]/gi, "")
     .replace(/\n?\[STAMINA PENDING[^\]]*\]/gi, "")
     .replace(/\n?\[TIME CLOCK TELEMETRY[^\]]*\]/gi, "")
@@ -254,7 +235,6 @@ export function buildDialogueIsolationDirective(rawPlayerInput: string): string 
   if (clean === "") return "";
 
   // 2. Pure system/bookkeeping commands carry no roleplay prose to gate.
-  const lower = clean.toLowerCase();
   const pureCommands = [
     /^proceed\b/i,
     /^save( my)? progress\b/i,
@@ -301,13 +281,6 @@ export function buildDialogueIsolationDirective(rawPlayerInput: string): string 
   return `[DIALOGUE ISOLATION GATE — SUMMARIZED SPEECH]: The player explicitly described telling/explaining something to an NPC without exact quotation marks. Treat ONLY that explicitly summarized communication as audible speech. All other unquoted internal thoughts, feelings, or novel prose in this message remain strictly private and inaudible (No Mind-Reading).`;
 }
 
-/**
- * Server-Side Math: Calculates the encounter outcome and Effective DC based on the final modified d20 roll.
-
- * The Tier & CR Difficulty Model (Static DCs):
- * CR 1 (Tier 1) = DC 12 | CR 3 = DC 14 | CR 5 (Tier 2) = DC 18
- * CR 10 = DC 22 | CR 15 (Tier 3) = DC 26 | CR 20 = DC 30
- */
 // === [SEARCH: OCEANIC CALENDAR ENGINE] ===
 export type OceanSeason = "Spring" | "Summer" | "Fall" | "Winter";
 
@@ -634,11 +607,15 @@ export function evaluateApexAbsence(
 }
 
 /**
- * Runs the Nightly Halt (Calendar Rollover + Markov weather), Day Start Anchor
- * (Encounter Bag + Pressure + Absence + Proceed directive), Summary, Save,
- * Maintenance Chat, and Cooperative 2-Die Standby Roll blocks.
+ * Runs the Nightly Halt (Calendar Rollover + Markov weather + Offspring Quota),
+ * Day Start Anchor (Encounter Bag + Pressure + Absence + Proceed directive),
+ * Summary, Save, Maintenance Chat, and Cooperative 2-Die Standby Roll blocks.
  */
-export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""): string {
+export function applyCommandInterceptors(
+  body: NarrateRequest,
+  dailySaveLog = "",
+  grottoRegistry = "",
+): string {
   let currentGameState = (body.storyState["game_mode"] as string) ?? "ACTIVE";
 
   if (isNightlyHalt(body.playerInput)) {
@@ -703,10 +680,23 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
     body.storyState["last_weather"] = weather.name.trim().toLowerCase();
     body.storyState["weather_streak"] = weatherStreak;
 
+    // --- 3. OFFSPRING QUOTA AUDIT AT NIGHTLY HALT ---
+    const offspringNightAudit = parseOffspringQuota(dailySaveLog, grottoRegistry, body.storyState);
+    let offspringSleepDirective = "";
+    if (offspringNightAudit.active) {
+      if (!offspringNightAudit.met) {
+        body.storyState["offspring_sacrifice_pending"] = true;
+        offspringSleepDirective = `\n    [OFFSPRING SACRIFICE PENALTY]: Daily feeding quota was UNMET (${offspringNightAudit.fed}/${offspringNightAudit.quota} for ${offspringNightAudit.phase}${offspringNightAudit.isTwins ? " Twins" : ""}). Queue the mandatory **-3 Stamina Sacrifice** penalty and reset Offspring Fed to **0 / ${offspringNightAudit.quota}** in tomorrow's Save Log.`;
+      } else {
+        body.storyState["offspring_sacrifice_pending"] = false;
+        offspringSleepDirective = `\n    [OFFSPRING QUOTA MET]: Today's feeding quota (${offspringNightAudit.fed}/${offspringNightAudit.quota}) was met. Reset Offspring Fed to **0 / ${offspringNightAudit.quota}** in tomorrow's Save Log.`;
+      }
+    }
+
     body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE: The player has initiated the Nightly Halt.
     [SERVER CALENDAR OVERRIDE]: Date rolls over from ${formatCalendarDate(todayDate)} to **${tomorrowFormatted}**. Use **${tomorrowFormatted}** verbatim.
     [SERVER MATH OVERRIDE]: Tomorrow's weather roll is ${weatherRoll} on 1d10 -> Condition: ${weather.name}. Effect: ${weather.effect}.
-    [SAVE LOG WEATHER OVERWRITE]: Tomorrow's "Ocean Condition" is locked as "${weather.name} — ${weather.effect}". Do NOT recycle yesterday's weather.
+    [SAVE LOG WEATHER OVERWRITE]: Tomorrow's "Ocean Condition" is locked as "${weather.name} — ${weather.effect}". Do NOT recycle yesterday's weather.${offspringSleepDirective}
 
     Follow this EXACT two-part structure and then STOP:
 
@@ -775,13 +765,18 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
       ? `[PRESSURE UPDATE]: Final modified roll (${finalRoll}) hit a danger bracket → Pressure RESETS to **0** (Penalty: 0) after this encounter resolves.`
       : `[PRESSURE UPDATE]: Final modified roll (${finalRoll}) is a safe day → Pressure climbs from ${currentPressureCount} to **${pressureResult.nextPressure}** (Next Penalty: ${pressureResult.nextPenalty > 0 ? `-${pressureResult.nextPenalty}` : "0"}).`;
 
+    const sacrificePending = body.storyState["offspring_sacrifice_pending"] === true;
+    const sacrificeMorningLine = sacrificePending
+      ? `\n    [OFFSPRING SACRIFICE DUE NOW]: Yesterday's offspring feeding quota went unmet — apply the mandatory **-3 Stamina Sacrifice** penalty in Block 1's Stamina Audit alongside the Morning Wake-Up drain.`
+      : "";
+    body.storyState["offspring_sacrifice_pending"] = false;
+
     body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE: The player has typed Proceed.
     [SERVER MATH OVERRIDE]: The backend has rolled ${rollBreakdown} on 1d20 for the Morning Encounter.
     The resulting encounter is: ${encounter.name}.
     ${encounter.description}
     ${dcInstruction}
-    ${pressureUpdateLine}
-    ${absenceVerdict.directive ? `\n    ${absenceVerdict.directive}` : ""}
+    ${pressureUpdateLine}${absenceVerdict.directive ? `\n    ${absenceVerdict.directive}` : ""}${sacrificeMorningLine}
 
     Resume Mode B Narrative Gameplay by generating the morning scene using these exact server-provided facts. ${dcRecalc}
     [SEQUENCING GATE]: Present the encounter arriving and IMMEDIATELY STOP. Do NOT narrate the player's reaction, do NOT resolve the survival check, and do NOT move the player. End by asking the player what they do.
@@ -826,7 +821,6 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
     const oceanDie = Math.floor(Math.random() * 20) + 1;
 
     if (hasManualRoll) {
-      // Player supplied their own d20; supply only the server-rolled Ocean's Die for Advantage/Disadvantage
       body.playerInput += `\n\n((OCEAN_ROLL d20=${oceanDie}))\n[SYSTEM_RULE — COOPERATIVE OCEAN DIE]: The player supplied a manual d20. Run the Check Gate first. If the check has **Advantage** or **Disadvantage** (and is NOT a fixed narrative gate), use **${oceanDie}** as The Ocean's Roll alongside the player's die (take higher for Advantage, lower for Disadvantage). If it is a Standard single roll or no check is needed, ignore ((OCEAN_ROLL d20=${oceanDie})).`;
     } else if (actionCandidateRegex.test(body.playerInput)) {
       const standbyRoll = Math.floor(Math.random() * 20) + 1;
@@ -852,4 +846,616 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
   }
 
   return currentGameState;
+}
+
+// === [SEARCH: NAME & LORE VAULT GATE] ===
+// Reads Section III of the Grotto Registry each turn to enforce:
+// 1. Primary Mate Name Lock (blocks internal file names from leaking into narrative prose)
+// 2. Lore Vault Locks (blocks locked backstory secrets while preserving physical observation)
+
+export interface RegistryLockState {
+  hasGateData: boolean;
+  internalName: string | null;
+  publicEpithets: string[];
+  nameLocked: boolean;
+  lockedVaults: string[];
+  unlockedVaults: string[];
+}
+
+const SECTION_III_FIELD_RE =
+  /^\s*[-*+]\s*\*{0,2}(Active\s+Apex|Species|Current\s+Length|Name\s+Unlock|Current\s+Physical\s+Condition|Active\s+Injuries|Permanent\s+Scars|Grooming|Biological|Physical\s+Modifications)\b/i;
+
+const VAULT_NARRATIVE_DIVIDER_RE =
+  /^(\s*(?:#{1,6}\s*)?(?:\*{1,2}|_{1,2})?\[?NARRATIVE\]?:?(?:\*{1,2}|_{1,2})?\s*)$/im;
+
+function escapeVaultRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function parseRegistryLocks(grottoRegistry: string): RegistryLockState {
+  const empty: RegistryLockState = {
+    hasGateData: false,
+    internalName: null,
+    publicEpithets: [],
+    nameLocked: false,
+    lockedVaults: [],
+    unlockedVaults: [],
+  };
+
+  if (!grottoRegistry || !grottoRegistry.trim()) return empty;
+
+  // Scope to PRIMARY MATE block if present so future NPC entries below don't collide
+  const primaryMateIdx = grottoRegistry.search(/\*{0,2}PRIMARY\s+MATE:\*{0,2}/i);
+  const scopeText = primaryMateIdx >= 0 ? grottoRegistry.slice(primaryMateIdx) : grottoRegistry;
+
+  let internalName: string | null = null;
+  let publicEpithets: string[] = [];
+
+  const apexMatch = scopeText.match(
+    /^\s*[-*+]\s*\*{0,2}Active\s+Apex\*{0,2}:\*{0,2}\s*(.+)$/im,
+  );
+  if (apexMatch) {
+    const rawApex = apexMatch[1].trim();
+
+    const parenMatch = rawApex.match(/\(([^()—–-]+?)(?:\s*[—–-]\s*internal[^)]*)?\)/i);
+    if (parenMatch) {
+      internalName = parenMatch[1].replace(/[*_`]/g, "").trim();
+    }
+
+    const beforeParen = rawApex.split("(")[0].replace(/[*_`]/g, "").trim();
+    publicEpithets = beforeParen
+      .split("/")
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+
+  let nameLocked = false;
+  let foundNameField = false;
+
+  const nameUnlockMatch = scopeText.match(
+    /^\s*[-*+]\s*\*{0,2}Name\s+Unlock\*{0,2}:\*{0,2}\s*(.+)$/im,
+  );
+  if (nameUnlockMatch) {
+    foundNameField = true;
+    const statusText = nameUnlockMatch[1].replace(/[*_`]/g, "").trim();
+    nameLocked = !/\bunlocked\b/i.test(statusText) && /\blocked\b/i.test(statusText);
+  }
+
+  const lockedVaults: string[] = [];
+  const unlockedVaults: string[] = [];
+  const lines = scopeText.split("\n");
+
+  let inVaultBlock = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    if (!inVaultBlock) {
+      if (/^[-*+]\s*\*{0,2}Lore\s+Vault\s+Unlock\s+Status\b/i.test(trimmed)) {
+        inVaultBlock = true;
+      }
+      continue;
+    }
+
+    if (
+      trimmed === "" ||
+      /^#{1,6}\s+/.test(trimmed) ||
+      /^\*{2}[A-Z0-9\s&/]+:\*{2}/.test(trimmed) ||
+      SECTION_III_FIELD_RE.test(line)
+    ) {
+      break;
+    }
+
+    const vaultMatch = trimmed.match(/^[-*+]\s+(.+?):\*{0,2}\s*\*{0,2}(Unlocked|Locked)\b/i);
+    if (vaultMatch) {
+      const vaultTitle = vaultMatch[1].replace(/[*_`]/g, "").trim();
+      const status = vaultMatch[2].toLowerCase();
+      if (status === "unlocked") {
+        unlockedVaults.push(vaultTitle);
+      } else {
+        lockedVaults.push(vaultTitle);
+      }
+    }
+  }
+
+  const hasGateData = foundNameField || lockedVaults.length > 0 || unlockedVaults.length > 0;
+
+  return {
+    hasGateData,
+    internalName,
+    publicEpithets,
+    nameLocked,
+    lockedVaults,
+    unlockedVaults,
+  };
+}
+
+export function buildLoreVaultGateDirective(locks: RegistryLockState): string {
+  if (!locks.hasGateData) return "";
+  if (!locks.nameLocked && locks.lockedVaults.length === 0) return "";
+
+  const lines: string[] = [
+    "[HARD GATE — GROTTO REGISTRY NAME & LORE VAULT ENFORCEMENT]",
+    "The Grotto Registry is the authoritative lock state for this turn. Enforce strictly:",
+  ];
+
+  if (locks.nameLocked) {
+    const bannedName = locks.internalName ? `"${locks.internalName}"` : "the Primary Mate's true name";
+    const safeLabels =
+      locks.publicEpithets.length > 0
+        ? locks.publicEpithets.join(" / ")
+        : "their species, epithet, or pronouns";
+
+    lines.push(
+      `- **NAME LOCK ACTIVE (HARD BAN):** The player has NOT received ${bannedName}. You are STRICTLY FORBIDDEN from using ${bannedName} anywhere in the NARRATIVE (prose, dialogue, or player thoughts). Refer to them ONLY as ${safeLabels}, physical descriptors, or pronouns.`,
+      `- **Name Unlock Escape Hatch:** Only if the Apex genuinely gives their name in-scene by meeting their Apex plugin's unlock trigger THIS turn, explicitly tag \`[NAME UNLOCKED THIS TURN]\` inside Scene Notes / OOC so the Grotto Registry can flip to Unlocked at end-of-day.`,
+    );
+  }
+
+  if (locks.lockedVaults.length > 0) {
+    lines.push(
+      `- **LOCKED LORE VAULTS (DO NOT REVEAL OR EXPLAIN):** ${locks.lockedVaults.join("; ")}.`,
+      `  - You may depict observable physical marks (e.g., scars, habits, silence) as *observed, origin unknown*, but you are STRICTLY FORBIDDEN from revealing, confirming, or hinting away the backstory/secrets inside any LOCKED vault.`,
+      `  - **Vault Unlock Escape Hatch:** Only if the player explicitly fulfills a vault's plugin unlock requirement in this exact scene may you reveal it — and you MUST log \`[LORE VAULT UNLOCKED: <Vault Name>]\` in Scene Notes / OOC.`,
+    );
+  }
+
+  if (locks.unlockedVaults.length > 0) {
+    lines.push(
+      `- **UNLOCKED LORE VAULTS (SAFE TO REFERENCE):** ${locks.unlockedVaults.join("; ")}.`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function enforceNameLockOnNarration(
+  narration: string,
+  locks: RegistryLockState,
+  skipScrub = false,
+): string {
+  if (skipScrub || !locks.nameLocked || !locks.internalName) return narration;
+
+  const dividerMatch = VAULT_NARRATIVE_DIVIDER_RE.exec(narration);
+
+  const oocHeader = dividerMatch ? narration.slice(0, dividerMatch.index) : "";
+  if (/\[NAME\s+UNLOCKED(?:\s+THIS\s+TURN)?\]/i.test(oocHeader)) {
+    return narration;
+  }
+
+  const splitPoint = dividerMatch ? dividerMatch.index + dividerMatch[0].length : 0;
+  const prefix = narration.slice(0, splitPoint);
+  const storyBody = narration.slice(splitPoint);
+
+  const primaryEpithet = locks.publicEpithets[0] ?? "the Apex";
+  const midSentenceEpithet = primaryEpithet.startsWith("The ")
+    ? `the ${primaryEpithet.slice(4)}`
+    : primaryEpithet;
+  const startSentenceEpithet =
+    primaryEpithet.charAt(0).toUpperCase() + primaryEpithet.slice(1);
+
+  const nameRe = new RegExp(`\\b${escapeVaultRegExp(locks.internalName)}\\b`, "gi");
+
+  const scrubbedStory = storyBody.replace(nameRe, (_match, offset: number, full: string) => {
+    const before = full.slice(0, offset);
+    const atSentenceStart =
+      before.trim().length === 0 ||
+      /(?:^|\n)\s*["“'*]*$/.test(before) ||
+      /[.!?]["”'*\s]+$/.test(before);
+    return atSentenceStart ? startSentenceEpithet : midSentenceEpithet;
+  });
+
+  return `${prefix}${scrubbedStory}`;
+}
+
+// === [SEARCH: BATCH 3 — GLASS BOX SKILLS, DATED TIMERS & OFFSPRING QUOTAS] ===
+
+export type SkillName =
+  | "Evasion"
+  | "Foraging"
+  | "Camouflage"
+  | "Speed"
+  | "Perception"
+  | "Endurance"
+  | "Nesting"
+  | "Charm";
+
+const CORE_SKILLS: SkillName[] = [
+  "Evasion",
+  "Foraging",
+  "Camouflage",
+  "Speed",
+  "Perception",
+  "Endurance",
+  "Nesting",
+  "Charm",
+];
+
+export interface ParsedSkillEntry {
+  skill: SkillName;
+  score: number;
+  modifier: number;
+}
+
+export interface DatedTimer {
+  category: "FOOD" | "TRAP" | "CONDITION" | "OFFSPRING";
+  label: string;
+  targetDate: OceanicDate;
+  daysRemaining: number; // 0 = today, <0 = overdue/expired
+}
+
+export interface OffspringQuotaState {
+  active: boolean;
+  phase: "Infant" | "Juvenile" | "None";
+  isTwins: boolean;
+  isIll: boolean;
+  fed: number;
+  quota: number;
+  remaining: number;
+  met: boolean;
+}
+
+// Section II Score -> Modifier table: 2-3 (-1), 4-5 (0), 6-7 (+1) ... 20 (+8)
+export function scoreToSkillModifier(score: number): number {
+  const clamped = Math.max(2, Math.min(20, Math.floor(score)));
+  return Math.floor(clamped / 2) - 2;
+}
+
+function formatMod(mod: number): string {
+  return mod >= 0 ? `+${mod}` : `${mod}`;
+}
+
+function dateToAbsoluteDay(date: OceanicDate): number {
+  return (
+    (date.year - 1) * (DAYS_PER_SEASON * 4) +
+    SEASON_ORDER.indexOf(date.season) * DAYS_PER_SEASON +
+    (date.day - 1)
+  );
+}
+
+/**
+ * Resolves a parsed timer date when Year is omitted (e.g., "Spoils on Spring, Day 2"
+ * while today is Winter, Day 27, Year 1 -> resolves cleanly to Year 2, +3 days).
+ */
+function resolveTimerDate(
+  seasonRaw: string,
+  dayRaw: number,
+  yearRaw: number | null,
+  today: OceanicDate,
+): OceanicDate {
+  const season = normalizeSeasonName(seasonRaw);
+  const day = Math.max(1, Math.min(DAYS_PER_SEASON, dayRaw || 1));
+
+  if (yearRaw !== null && Number.isFinite(yearRaw) && yearRaw >= 1) {
+    return { season, day, year: yearRaw };
+  }
+
+  const todayAbs = dateToAbsoluteDay(today);
+  let candidate: OceanicDate = { season, day, year: today.year };
+  const diff = dateToAbsoluteDay(candidate) - todayAbs;
+
+  if (diff <= -20) {
+    candidate = { season, day, year: today.year + 1 };
+  } else if (diff > 90 && today.year > 1) {
+    candidate = { season, day, year: today.year - 1 };
+  }
+
+  return candidate;
+}
+
+function extractSaveLogFieldBlock(saveLog: string, fieldPattern: RegExp): string {
+  if (!saveLog) return "";
+  const match = fieldPattern.exec(saveLog);
+  if (!match || match.index === undefined) return "";
+
+  const start = match.index + match[0].length;
+  const rest = saveLog.slice(start);
+  const nextField = rest.search(/\n\s*(?:#{1,6}\s+|[-*+]\s*\*{2}[A-Za-z])/);
+  return (nextField >= 0 ? rest.slice(0, nextField) : rest).trim();
+}
+
+// 1. GLASS BOX SKILL PARSER (Reads Grotto Register Section II)
+export function parseBaseSkillsFromRegistry(grottoRegistry: string): {
+  skills: ParsedSkillEntry[];
+  speciesBonus: string | null;
+} {
+  if (!grottoRegistry || !grottoRegistry.trim()) {
+    return { skills: [], speciesBonus: null };
+  }
+
+  const sec2Idx = grottoRegistry.search(/#{1,6}\s*II\.\s*BASE\s+SURVIVAL\s+SKILLS/i);
+  const sec3Idx = grottoRegistry.search(/#{1,6}\s*III\.\s*PRIMARY\s+MATE/i);
+
+  const sec1Text = sec2Idx >= 0 ? grottoRegistry.slice(0, sec2Idx) : grottoRegistry;
+  const sec2Text =
+    sec2Idx >= 0
+      ? grottoRegistry.slice(sec2Idx, sec3Idx > sec2Idx ? sec3Idx : undefined)
+      : grottoRegistry;
+
+  let speciesBonus: string | null = null;
+  const speciesMatch = sec1Text.match(/^\s*[-*+]\s*\*{0,2}Species\s+Bonus\*{0,2}:\*{0,2}\s*([^\n]+)/im);
+  if (speciesMatch) {
+    const cleaned = speciesMatch[1].trim();
+    if (cleaned && !/^\[.*\]$/.test(cleaned)) {
+      speciesBonus = cleaned;
+    }
+  }
+
+  const skills: ParsedSkillEntry[] = [];
+  for (const skill of CORE_SKILLS) {
+    const re = new RegExp(`\\*{0,2}${skill}\\*{0,2}\\s*:\\*{0,2}\\s*(?:Score\\s*)?(\\d+)`, "i");
+    const m = sec2Text.match(re);
+    if (m) {
+      const score = Math.max(2, Math.min(20, parseInt(m[1], 10)));
+      skills.push({
+        skill,
+        score,
+        modifier: scoreToSkillModifier(score),
+      });
+    }
+  }
+
+  return { skills, speciesBonus };
+}
+
+// 2. CENTRALIZED DATED TIMERS PARSER (Food, Traps, Conditions, Offspring Age-Up)
+export function parseDatedTimers(
+  dailySaveLog: string,
+  grottoRegistry: string,
+  today: OceanicDate,
+): DatedTimer[] {
+  const timers: DatedTimer[] = [];
+  const todayAbs = dateToAbsoluteDay(today);
+
+  const pushTimer = (
+    category: DatedTimer["category"],
+    label: string,
+    seasonRaw: string,
+    dayStr: string,
+    yearStr?: string,
+  ) => {
+    const dayNum = parseInt(dayStr, 10);
+    if (!Number.isFinite(dayNum)) return;
+    const yearNum = yearStr ? parseInt(yearStr, 10) : null;
+    const targetDate = resolveTimerDate(seasonRaw, dayNum, yearNum, today);
+    timers.push({
+      category,
+      label: label.replace(/^[-*+\s(]+|[\s)]+$/g, "").trim(),
+      targetDate,
+      daysRemaining: dateToAbsoluteDay(targetDate) - todayAbs,
+    });
+  };
+
+  // A. Food Reserves (3-Day Spoilage — skips live bivalves)
+  const foodBlock = extractSaveLogFieldBlock(
+    dailySaveLog,
+    /^\s*[-*+]\s*\*{0,2}Food\s+Reserves\*{0,2}:\*{0,2}/im,
+  );
+  if (foodBlock) {
+    const foodRe =
+      /(?:^|[;\n]|[-*+]\s*)\s*([^;\n]+?)\s*[—–-]\s*Spoils?\s+on\s*:?\s*\(?\s*(Spring|Summer|Fall|Autumn|Winter)\s*,?\s*Day\s*(\d+)(?:\s*,?\s*Year\s*(\d+))?\s*\)?/gi;
+    for (const m of foodBlock.matchAll(foodRe)) {
+      if (/\b(clams?|mussels?|oysters?|live\s+catch|bivalves?)\b/i.test(m[1])) continue;
+      pushTimer("FOOD", m[1], m[2], m[3], m[4]);
+    }
+  }
+
+  // B. Active Traps (5-Day Material Decay)
+  const trapBlock = extractSaveLogFieldBlock(
+    dailySaveLog,
+    /^\s*[-*+]\s*\*{0,2}Active\s+Traps(?:\s*\([^)]*\))?\*{0,2}:\*{0,2}/im,
+  );
+  if (trapBlock) {
+    const trapRe =
+      /(?:^|[;\n]|[-*+]\s*)\s*([^;\n]+?)\s*[—–-]\s*Decays?\s+on\s*:?\s*\(?\s*(Spring|Summer|Fall|Autumn|Winter)\s*,?\s*Day\s*(\d+)(?:\s*,?\s*Year\s*(\d+))?\s*\)?/gi;
+    for (const m of trapBlock.matchAll(trapRe)) {
+      pushTimer("TRAP", m[1], m[2], m[3], m[4]);
+    }
+  }
+
+  // C. Player Condition Dates (Injury Heals, Infection Cure, Frenzy End, Gestation Realization & Birth)
+  const conditionBlock = extractSaveLogFieldBlock(
+    dailySaveLog,
+    /^\s*[-*+]\s*\*{0,2}Condition\*{0,2}:\*{0,2}/im,
+  );
+  if (conditionBlock) {
+    const condRe =
+      /\b(Heals\s+on|Cure\s+by|Ends\s+on|Realization\s+Date|Birth\s+Date)\s*:?\s*(Spring|Summer|Fall|Autumn|Winter)\s*,?\s*Day\s*(\d+)(?:\s*,?\s*Year\s*(\d+))?/gi;
+    for (const m of conditionBlock.matchAll(condRe)) {
+      pushTimer("CONDITION", m[1], m[2], m[3], m[4]);
+    }
+  }
+
+  // D. Offspring Phase Age-Up Timer (Grotto Register Section IV)
+  const sec4Idx = grottoRegistry.search(/#{1,6}\s*IV\.\s*OFFSPRING/i);
+  if (sec4Idx >= 0) {
+    const sec5Idx = grottoRegistry.search(/#{1,6}\s*V\.\s*THE\s+GROTTO/i);
+    const sec4Text = grottoRegistry.slice(sec4Idx, sec5Idx > sec4Idx ? sec5Idx : undefined);
+    const ageRe =
+      /\b(Infant|Juvenile|Rescue)\s+Phase[^\n]*?Ages\s+up\s+on\s*:?\s*(Spring|Summer|Fall|Autumn|Winter)\s*,?\s*Day\s*(\d+)(?:\s*,?\s*Year\s*(\d+))?/gi;
+    for (const m of sec4Text.matchAll(ageRe)) {
+      pushTimer("OFFSPRING", `${m[1]} Phase Ages Up`, m[2], m[3], m[4]);
+    }
+  }
+
+  return timers.sort((a, b) => a.daysRemaining - b.daysRemaining);
+}
+
+// 3. OFFSPRING DAILY FEEDING QUOTA TRACKER
+export function parseOffspringQuota(
+  dailySaveLog: string,
+  grottoRegistry: string,
+  storyState?: Record<string, unknown>,
+): OffspringQuotaState {
+  const inactive: OffspringQuotaState = {
+    active: false,
+    phase: "None",
+    isTwins: false,
+    isIll: false,
+    fed: 0,
+    quota: 0,
+    remaining: 0,
+    met: true,
+  };
+
+  const fedLineMatch = dailySaveLog.match(
+    /^\s*[-*+]\s*\*{0,2}Offspring\s+Fed\*{0,2}:\*{0,2}\s*([^\n]+)/im,
+  );
+  const fedLine = fedLineMatch ? fedLineMatch[1].trim() : "";
+  const isPlaceholderFed = !fedLine || /^\[?#\s*\/|none|n\/a/i.test(fedLine);
+
+  const sec4Idx = grottoRegistry.search(/#{1,6}\s*IV\.\s*OFFSPRING/i);
+  const sec5Idx = grottoRegistry.search(/#{1,6}\s*V\.\s*THE\s+GROTTO/i);
+  const sec4Text =
+    sec4Idx >= 0
+      ? grottoRegistry.slice(sec4Idx, sec5Idx > sec4Idx ? sec5Idx : undefined)
+      : "";
+  const phaseLine =
+    sec4Text.match(/Current\s+Phase\s*&\s*Timer\*{0,2}:\*{0,2}\s*([^\n]+)/i)?.[1]?.trim() || "";
+  const validPhaseLine =
+    phaseLine && !/^\[?e\.g\.|none|n\/a|adult\b/i.test(phaseLine) ? phaseLine : "";
+
+  const condLine = extractSaveLogFieldBlock(
+    dailySaveLog,
+    /^\s*[-*+]\s*\*{0,2}Condition\*{0,2}:\*{0,2}/im,
+  );
+
+  let phase: "Infant" | "Juvenile" | "None" = "None";
+  const statePhase = String(storyState?.["offspring_phase"] || "").toLowerCase();
+
+  if (statePhase === "juvenile" || /\bjuvenile\b/i.test(`${fedLine} ${validPhaseLine}`)) {
+    phase = "Juvenile";
+  } else if (
+    statePhase === "infant" ||
+    /\binfant\b/i.test(`${fedLine} ${validPhaseLine} ${condLine}`)
+  ) {
+    phase = "Infant";
+  }
+
+  const fedNumbers = !isPlaceholderFed ? fedLine.match(/(\d+)\s*\/\s*(\d+)/) : null;
+  if (phase === "None" && !fedNumbers) return inactive;
+  if (phase === "None" && fedNumbers) {
+    phase = parseInt(fedNumbers[2], 10) >= 3 ? "Juvenile" : "Infant";
+  }
+
+  const isTwins =
+    storyState?.["offspring_twins"] === true ||
+    /\btwins?\b/i.test(`${fedLine} ${validPhaseLine} ${sec4Text}`);
+  const isIll =
+    phase === "Infant" &&
+    /\b(?:infant|pup)\b[^.\n]*\bill(?:ness|sick)?\b|\bill\s+(?:infant|pup)\b/i.test(condLine);
+
+  let quota = phase === "Juvenile" ? 3 : 2;
+  if (isTwins) quota *= 2;
+  if (isIll && !isTwins) quota = 4;
+  if (fedNumbers) {
+    const parsedQuota = parseInt(fedNumbers[2], 10);
+    if (parsedQuota > quota) quota = parsedQuota;
+  }
+
+  const fed = fedNumbers ? Math.max(0, parseInt(fedNumbers[1], 10)) : 0;
+  const remaining = Math.max(0, quota - fed);
+
+  return {
+    active: true,
+    phase,
+    isTwins,
+    isIll,
+    fed,
+    quota,
+    remaining,
+    met: remaining === 0,
+  };
+}
+
+// 4. MASTER ZONE-2 AUDIT SHEET (Glass Box Skills + Dated Timers + Offspring Quota)
+export function buildMechanicsAuditSheet(
+  grottoRegistry: string,
+  dailySaveLog: string,
+  storyState: Record<string, unknown>,
+  isSaveTurn = false,
+): string {
+  const sections: string[] = [];
+
+  // A. Glass Box Pre-Computed Skill Modifiers (skip on Save Turns to save tokens)
+  if (!isSaveTurn) {
+    const { skills, speciesBonus } = parseBaseSkillsFromRegistry(grottoRegistry);
+    const curLvl = Math.max(1, Math.min(20, (storyState["level"] as number) ?? 1));
+    const levelBonus = Math.min(5, Math.floor((curLvl - 1) / 2));
+
+    const buffsBlock = extractSaveLogFieldBlock(
+      dailySaveLog,
+      /^\s*[-*+]\s*\*{0,2}Active\s+Buffs\/Weapons\*{0,2}:\*{0,2}/im,
+    );
+
+    if (skills.length > 0) {
+      const skillSummary = skills
+        .map((s) => `${s.skill}: ${s.score} (**${formatMod(s.modifier)}**)`)
+        .join(" | ");
+
+      sections.push(
+        `[GLASS BOX SKILL MODIFIERS — AUTHORITATIVE (NEVER ADD RAW SCORES)]\n` +
+          `- **Converted Modifiers:** ${skillSummary}\n` +
+          `- **Level Bonus:** +${levelBonus} (ROLL ONLY, NEVER DC)${speciesBonus ? ` | **Species Bonus:** ${speciesBonus}` : ""}${buffsBlock && !/^none\b/i.test(buffsBlock) ? ` | **Active Buffs/Weapons:** ${buffsBlock}` : ""}\n` +
+          `- **Bonus Stack Rule:** Apply the Relevance Filter FIRST, then cap total non-skill situational bonuses at **+6** (Skill Modifier and Level Bonus do not count toward the +6 cap). Raw 1 = Abyssal Fail; Raw 20 = Perfect 20.`,
+      );
+    }
+  }
+
+  // B. Centralized Dated Timers & Pre-Computed Future Dates
+  const today = parseCalendarDate(dailySaveLog, storyState);
+  const timers = parseDatedTimers(dailySaveLog, grottoRegistry, today);
+
+  const dueOrExpired = timers.filter((t) => t.daysRemaining <= 0);
+  const upcoming = timers.filter((t) => t.daysRemaining > 0 && t.daysRemaining <= 14);
+
+  const plus3 = formatCalendarDate(advanceCalendarDate(today, 3));
+  const plus5 = formatCalendarDate(advanceCalendarDate(today, 5));
+  const plus14 = formatCalendarDate(advanceCalendarDate(today, 14));
+  const plus84 = formatCalendarDate(advanceCalendarDate(today, 84));
+
+  const timerLines: string[] = [
+    `[DATED TIMERS & CALENDAR CALCULATOR — TODAY: ${formatCalendarDate(today)}]`,
+    `- **Pre-Calculated Future Dates (Use Verbatim if Created Today):** +3d Food Spoilage = ${plus3} | +5d Trap Decay = ${plus5} | +14d Gestation Realization = ${plus14} | +84d Gestation Birth = ${plus84}`,
+  ];
+
+  if (dueOrExpired.length > 0) {
+    const alerts = dueOrExpired
+      .map((t) => {
+        const actionHint =
+          t.category === "FOOD"
+            ? "SPOILED — remove from Food Reserves"
+            : t.category === "TRAP"
+              ? "DECAYED — trap inactive until repaired"
+              : "TRIGGER / RESOLVE TODAY";
+        const overdueTag =
+          t.daysRemaining === 0 ? "DUE TODAY" : `OVERDUE by ${Math.abs(t.daysRemaining)}d`;
+        return `[${t.category}] ${t.label} (${formatCalendarDate(t.targetDate)} — ${overdueTag}: ${actionHint})`;
+      })
+      .join("; ");
+    timerLines.push(`- **EXPIRED / DUE TODAY (ENFORCE IMMEDIATELY):** ${alerts}`);
+  }
+
+  if (upcoming.length > 0) {
+    const soon = upcoming
+      .map(
+        (t) =>
+          `[${t.category}] ${t.label} (${formatCalendarDate(t.targetDate)}, in ${t.daysRemaining}d)`,
+      )
+      .join("; ");
+    timerLines.push(`- **Active Upcoming Timers:** ${soon}`);
+  }
+
+  sections.push(timerLines.join("\n"));
+
+  // C. Offspring Daily Feeding Quota Tracker
+  const offspring = parseOffspringQuota(dailySaveLog, grottoRegistry, storyState);
+  if (offspring.active) {
+    const tag = `${offspring.phase}${offspring.isTwins ? " Twins" : ""}${offspring.isIll ? " — ILL" : ""}`;
+    const statusLine = offspring.met
+      ? `**MET** (${offspring.fed}/${offspring.quota} fed today).`
+      : `**UNMET** (${offspring.fed}/${offspring.quota} fed — **${offspring.remaining} Food still required today** or the mandatory **-3 Stamina Sacrifice** fires at Nightly Halt).`;
+    sections.push(`[OFFSPRING QUOTA TRACKER — ${tag}]: ${statusLine}`);
+  }
+
+  return sections.join("\n\n");
 }
