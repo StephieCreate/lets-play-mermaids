@@ -602,22 +602,15 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
 
       if (data.storyState && typeof data.storyState === 'object') {
         const incomingState = data.storyState as Record<string, unknown>;
-        // Also run client-side extraction on the new narrator message as a backup
-        const clientParsed = parseStatsFromChatMessages([narratorMessage], incomingState as ParsedStats);
-        const finalMergedState = { ...incomingState, ...clientParsed };
-
         setPlaythrough((prev) =>
           prev
             ? {
                 ...prev,
-                story_state: finalMergedState,
+                story_state: incomingState,
                 turn_count: typeof data.turnCount === 'number' ? data.turnCount : prev.turn_count,
               }
             : prev,
         );
-
-        // Save the frontend-parsed stats directly to Supabase so they survive page refreshes
-        void persistStoryState(finalMergedState);
       }
 
       // Persist the narrator's message
