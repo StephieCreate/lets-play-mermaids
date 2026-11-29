@@ -14,10 +14,13 @@ import type { NarrateRequest, NarrativeSummaryRow } from "./types.ts";
 import {
   applyCommandInterceptors,
   buildDialogueIsolationDirective,
+  buildLoreVaultGateDirective,
   buildTimePassageDirective,
+  enforceNameLockOnNarration,
   isNightlyHalt,
   isSaveRequest,
   isSummaryRequest,
+  parseRegistryLocks,
 } from "./gameMechanics.ts";
 import {
   isDeepSeekFlash,
@@ -410,7 +413,7 @@ Deno.serve(async (req: Request) => {
   // only populated on Save/Summary/Register, Rival arrival, or GM Q&A!)
   const dynamicTurnTail = getDynamicTurnRules(rawRuleContents, pruningCtx);
 
-    // ---- 7. Build prompts and call the AI ----
+    // ---- Section 7. Build prompts and call the AI ----
     const systemPrompt = buildSystemPrompt(
       effectiveReq,
       ruleContents,
@@ -438,7 +441,13 @@ Deno.serve(async (req: Request) => {
       ? getDeepSeekFlashTuning(rawPlayerInput, isSaveTurn || isSummaryTurn)
       : null;
 
-    const userPrompt = `${buildUserPrompt(effectiveReq)}${dialogueGate ? `\n\n${dialogueGate}` : ""}${dynamicTurnTail}${perTurnTail}${flashTuning ? `\n\n${flashTuning.extraSystemNote}` : ""}`;
+    const registryLocks = parseRegistryLocks(grottoRegistry);
+    const loreVaultGate =
+      !isSaveTurn && !isSummaryTurn
+        ? buildLoreVaultGateDirective(registryLocks)
+        : "";
+
+    const userPrompt = `${buildUserPrompt(effectiveReq)}${dialogueGate ? `\n\n${dialogueGate}` : ""}${dynamicTurnTail}${perTurnTail}${loreVaultGate ? `\n\n${loreVaultGate}` : ""}${flashTuning ? `\n\n${flashTuning.extraSystemNote}` : ""}`;
     const conversationMessages = buildConversationMessages(
       body.conversationHistory ?? [],
       userPrompt,
@@ -472,10 +481,16 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // ---- 8. Post-process the narration ----
+    // ---- Section 8. Post-process the narration ----
     const data = await aiResponse!.json();
     const rawNarration: string = extractNarration(activeKey.provider, data).replace(SCENE_ANALYSIS_PATTERN, "").trim();
-    const narration: string = sanitizeMarkdownLayout(enforceAquaticAnatomy(rawNarration));
+    const narration: string = sanitizeMarkdownLayout(
+      enforceNameLockOnNarration(
+        enforceAquaticAnatomy(rawNarration),
+        registryLocks,
+        isSaveTurn || isSummaryTurn,
+      ),
+    );
 
     if (!narration) {
       return new Response(
