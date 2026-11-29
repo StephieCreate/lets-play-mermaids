@@ -97,6 +97,9 @@ const COMBAT_DRAIN_REASON_RE =
 
 const ADAPTATION_MILESTONE_LEVELS = new Set([4, 8, 12, 16, 20]);
 
+const LEGACY_MARKS_RE =
+  /Legacy\s+Marks?\s*:\*{0,2}\s*(?:[^|\n]*\|\s*\[?\s*(?:Marks?\s*)?)?\[?\s*(\d+)/i;
+
 /**
  * v5.14.1 Level Bonus: +0 at Level 1, +1 every two levels gained, capped at +5.
  * (Lvl 1-2: +0 | Lvl 3-4: +1 | Lvl 5-6: +2 | Lvl 7-8: +3 | Lvl 9-10: +4 | Lvl 11-20: +5)
@@ -145,7 +148,7 @@ export function applyStatUpdatesFromNarration(
     if (bLvl) storyState["bond_level"] = Math.max(1, Math.min(20, parseInt(bLvl[1], 10)));
     const bXp = dailySaveLog.match(/\*\*Bond XP:\*\*\s*(\d+)\s*\/\s*(\d+)/i);
     if (bXp) storyState["bond_xp"] = Math.max(0, parseInt(bXp[1], 10));
-    const legMatch = dailySaveLog.match(/Legacy\s+Marks?\s*:\*{0,2}\s*(\d+)/i);
+    const legMatch = dailySaveLog.match(LEGACY_MARKS_RE);
     if (legMatch) storyState["legacy_marks"] = Math.max(0, parseInt(legMatch[1], 10));
   }
 
@@ -315,7 +318,7 @@ export function applyStatUpdatesFromNarration(
   }
 
   // Track Legacy Mark spending / explicit updates
-  const explicitMarks = metaSection.match(/Legacy\s+Marks?\s*:\*{0,2}\s*(\d+)/i);
+  const explicitMarks = metaSection.match(LEGACY_MARKS_RE);
   if (explicitMarks) {
     legacyMarks = Math.max(0, parseInt(explicitMarks[1], 10));
   } else if (/-\s*1\s*Legacy\s+Mark|Legacy\s+Mark\s+(?:spent|deducted|used)/i.test(metaSection)) {
