@@ -946,7 +946,7 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs text-muted">
-                      Global Level (Skill Bonus: <strong className="text-cyan-300">+{Math.floor(level / 4)}</strong>)
+                      Global Level (Level Bonus: <strong className="text-cyan-300">+{Math.min(5, Math.floor((level - 1) / 2))}</strong>)
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
