@@ -281,6 +281,7 @@ export default function DevModeStudio({
       supabase
         .from('rule_documents')
         .select('id, slug, title, content, updated_at')
+        .eq('user_id', userId)
         .order('title', { ascending: true }),
       supabase
         .from('user_custom_apexes')
@@ -608,7 +609,6 @@ export default function DevModeStudio({
 
     const { file, section } = hit;
     let replacement = editDraft;
-    // Keep the next heading on its own line if another section follows
     if (section.end < file.content.length && replacement.length > 0 && !replacement.endsWith('\n')) {
       replacement += '\n';
     }
@@ -616,20 +616,29 @@ export default function DevModeStudio({
     const updatedFullContent =
       file.content.slice(0, section.start) + replacement + file.content.slice(section.end);
 
-    const { error: updateError } =
+    const { data: savedRows, error: updateError } =
       file.kind === 'rule'
         ? await supabase
             .from('rule_documents')
-            .update({ content: updatedFullContent, updated_at: new Date().toISOString() })
-            .eq('id', file.dbId)
+            .upsert(
+              {
+                slug: file.slug,
+                title: file.title,
+                content: updatedFullContent,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'user_id,slug' },
+            )
+            .select('id')
         : await supabase
             .from('user_custom_apexes')
             .update({ content: updatedFullContent })
-            .eq('id', file.dbId);
+            .eq('id', file.dbId)
+            .select('id');
 
-    if (updateError) {
+    if (updateError || !savedRows || savedRows.length === 0) {
       console.error('Could not save patched section', updateError);
-      setSectionError('Could not save that section. Please try again.');
+      setSectionError('Could not save that section to Supabase. Please try again.');
       setSavingSection(false);
       return;
     }
@@ -640,6 +649,9 @@ export default function DevModeStudio({
         f.id === file.id ? { ...f, content: updatedFullContent, updatedAt: nowIso } : f,
       ),
     );
+    if (file.kind === 'rule') {
+      onRuleSaved?.(file.slug, updatedFullContent);
+    }
     setEditingHitKey(null);
     setEditDraft('');
     setSavedBanner({
@@ -651,7 +663,6 @@ export default function DevModeStudio({
     setCopiedBanner(false);
     setSavingSection(false);
   };
-
   const copySectionText = (hit: SectionSearchHit) => {
     void navigator.clipboard.writeText(hit.section.text);
     setCopiedHitKey(hit.key);
