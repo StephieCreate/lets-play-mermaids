@@ -431,7 +431,14 @@ Deno.serve(async (req: Request) => {
       { currentSeason, currentYear },
       Boolean(body.gentleDay),
     );
-    const userPrompt = `${buildUserPrompt(effectiveReq)}${dialogueGate ? `\n\n${dialogueGate}` : ""}${dynamicTurnTail}${perTurnTail}`;
+   // === [SEARCH: DEEPSEEK FLASH TUNING HOOK] ===
+    // Fires ONLY when deepseek-flash is active; appended to userPrompt (not systemPrompt)
+    // so the frozen prefix cache stays 100% intact.
+    const flashTuning = isDeepSeekFlash(effectiveReq.aiModel)
+      ? getDeepSeekFlashTuning(rawPlayerInput, isSaveTurn || isSummaryTurn)
+      : null;
+
+    const userPrompt = `${buildUserPrompt(effectiveReq)}${dialogueGate ? `\n\n${dialogueGate}` : ""}${dynamicTurnTail}${perTurnTail}${flashTuning ? `\n\n${flashTuning.extraSystemNote}` : ""}`;
     const conversationMessages = buildConversationMessages(
       body.conversationHistory ?? [],
       userPrompt,
