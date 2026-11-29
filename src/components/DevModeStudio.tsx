@@ -213,7 +213,11 @@ function buildSnippet(text: string, queryLower: string): string {
   return `${start > 0 ? '…' : ''}${slice}${end < text.length ? '…' : ''}`;
 }
 
-export default function DevModeStudio() {
+export default function DevModeStudio({
+  onRuleSaved,
+}: {
+  onRuleSaved?: (slug: string, content: string) => void;
+} = {}) {
   const { user, isAdmin } = useAuth();
   const { activePreference } = useAiPreferences();
   const { fontFamilyClass, fontPx } = useFontSettings();
