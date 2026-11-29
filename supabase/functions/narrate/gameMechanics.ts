@@ -627,3 +627,209 @@ export function applyCommandInterceptors(body: NarrateRequest, dailySaveLog = ""
 
   return currentGameState;
 }
+// === [SEARCH: NAME & LORE VAULT GATE] ===
+// Reads Section III of the Grotto Registry each turn to enforce:
+// 1. Primary Mate Name Lock (blocks internal file names from leaking into narrative prose)
+// 2. Lore Vault Locks (blocks locked backstory secrets while preserving physical observation)
+
+export interface RegistryLockState {
+  hasGateData: boolean;
+  internalName: string | null;
+  publicEpithets: string[];
+  nameLocked: boolean;
+  lockedVaults: string[];
+  unlockedVaults: string[];
+}
+
+const SECTION_III_FIELD_RE =
+  /^\s*[-*+]\s*\*{0,2}(Active\s+Apex|Species|Current\s+Length|Name\s+Unlock|Current\s+Physical\s+Condition|Active\s+Injuries|Permanent\s+Scars|Grooming|Biological|Physical\s+Modifications)\b/i;
+
+const VAULT_NARRATIVE_DIVIDER_RE =
+  /^(\s*(?:#{1,6}\s*)?(?:\*{1,2}|_{1,2})?\[?NARRATIVE\]?:?(?:\*{1,2}|_{1,2})?\s*)$/im;
+
+function escapeVaultRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function parseRegistryLocks(grottoRegistry: string): RegistryLockState {
+  const empty: RegistryLockState = {
+    hasGateData: false,
+    internalName: null,
+    publicEpithets: [],
+    nameLocked: false,
+    lockedVaults: [],
+    unlockedVaults: [],
+  };
+
+  if (!grottoRegistry || !grottoRegistry.trim()) return empty;
+
+  // Scope to PRIMARY MATE block if present so future NPC entries below don't collide
+  const primaryMateIdx = grottoRegistry.search(/\*{0,2}PRIMARY\s+MATE:\*{0,2}/i);
+  const scopeText = primaryMateIdx >= 0 ? grottoRegistry.slice(primaryMateIdx) : grottoRegistry;
+
+  // 1. Parse Active Apex line:
+  //    e.g. "- **Active Apex:** The Great White / The Abyssal Phantom (Severin — internal file name)"
+  let internalName: string | null = null;
+  let publicEpithets: string[] = [];
+
+  const apexMatch = scopeText.match(
+    /^\s*[-*+]\s*\*{0,2}Active\s+Apex\*{0,2}:\*{0,2}\s*(.+)$/im,
+  );
+  if (apexMatch) {
+    const rawApex = apexMatch[1].trim();
+
+    const parenMatch = rawApex.match(/\(([^()—–-]+?)(?:\s*[—–-]\s*internal[^)]*)?\)/i);
+    if (parenMatch) {
+      internalName = parenMatch[1].replace(/[*_`]/g, "").trim();
+    }
+
+    const beforeParen = rawApex.split("(")[0].replace(/[*_`]/g, "").trim();
+    publicEpithets = beforeParen
+      .split("/")
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+
+  // 2. Parse Name Unlock status:
+  //    e.g. "- **Name Unlock:** Locked — Sardonyx has not received his name."
+  let nameLocked = false;
+  let foundNameField = false;
+
+  const nameUnlockMatch = scopeText.match(
+    /^\s*[-*+]\s*\*{0,2}Name\s+Unlock\*{0,2}:\*{0,2}\s*(.+)$/im,
+  );
+  if (nameUnlockMatch) {
+    foundNameField = true;
+    const statusText = nameUnlockMatch[1].replace(/[*_`]/g, "").trim();
+    nameLocked = !/\bunlocked\b/i.test(statusText) && /\blocked\b/i.test(statusText);
+  }
+
+  // 3. Parse Lore Vault Unlock Status sub-bullets
+  const lockedVaults: string[] = [];
+  const unlockedVaults: string[] = [];
+  const lines = scopeText.split("\n");
+
+  let inVaultBlock = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    if (!inVaultBlock) {
+      if (/^[-*+]\s*\*{0,2}Lore\s+Vault\s+Unlock\s+Status\b/i.test(trimmed)) {
+        inVaultBlock = true;
+      }
+      continue;
+    }
+
+    if (
+      trimmed === "" ||
+      /^#{1,6}\s+/.test(trimmed) ||
+      /^\*{2}[A-Z0-9\s&/]+:\*{2}/.test(trimmed) ||
+      SECTION_III_FIELD_RE.test(line)
+    ) {
+      break;
+    }
+
+    // Handles "- Vault: Locked", "- Vault: **Unlocked**", and "- **Vault:** Locked"
+    const vaultMatch = trimmed.match(/^[-*+]\s+(.+?):\*{0,2}\s*\*{0,2}(Unlocked|Locked)\b/i);
+    if (vaultMatch) {
+      const vaultTitle = vaultMatch[1].replace(/[*_`]/g, "").trim();
+      const status = vaultMatch[2].toLowerCase();
+      if (status === "unlocked") {
+        unlockedVaults.push(vaultTitle);
+      } else {
+        lockedVaults.push(vaultTitle);
+      }
+    }
+  }
+
+  const hasGateData = foundNameField || lockedVaults.length > 0 || unlockedVaults.length > 0;
+
+  return {
+    hasGateData,
+    internalName,
+    publicEpithets,
+    nameLocked,
+    lockedVaults,
+    unlockedVaults,
+  };
+}
+
+export function buildLoreVaultGateDirective(locks: RegistryLockState): string {
+  if (!locks.hasGateData) return "";
+  if (!locks.nameLocked && locks.lockedVaults.length === 0) return "";
+
+  const lines: string[] = [
+    "[HARD GATE — GROTTO REGISTRY NAME & LORE VAULT ENFORCEMENT]",
+    "The Grotto Registry is the authoritative lock state for this turn. Enforce strictly:",
+  ];
+
+  if (locks.nameLocked) {
+    const bannedName = locks.internalName ? `"${locks.internalName}"` : "the Primary Mate's true name";
+    const safeLabels =
+      locks.publicEpithets.length > 0
+        ? locks.publicEpithets.join(" / ")
+        : "their species, epithet, or pronouns";
+
+    lines.push(
+      `- **NAME LOCK ACTIVE (HARD BAN):** The player has NOT received ${bannedName}. You are STRICTLY FORBIDDEN from using ${bannedName} anywhere in the NARRATIVE (prose, dialogue, or player thoughts). Refer to them ONLY as ${safeLabels}, physical descriptors, or pronouns.`,
+      `- **Name Unlock Escape Hatch:** Only if the Apex genuinely gives their name in-scene by meeting their Apex plugin's unlock trigger THIS turn, explicitly tag \`[NAME UNLOCKED THIS TURN]\` inside Scene Notes / OOC so the Grotto Registry can flip to Unlocked at end-of-day.`,
+    );
+  }
+
+  if (locks.lockedVaults.length > 0) {
+    lines.push(
+      `- **LOCKED LORE VAULTS (DO NOT REVEAL OR EXPLAIN):** ${locks.lockedVaults.join("; ")}.`,
+      `  - You may depict observable physical marks (e.g., scars, habits, silence) as *observed, origin unknown*, but you are STRICTLY FORBIDDEN from revealing, confirming, or hinting away the backstory/secrets inside any LOCKED vault.`,
+      `  - **Vault Unlock Escape Hatch:** Only if the player explicitly fulfills a vault's plugin unlock requirement in this exact scene may you reveal it — and you MUST log \`[LORE VAULT UNLOCKED: <Vault Name>]\` in Scene Notes / OOC.`,
+    );
+  }
+
+  if (locks.unlockedVaults.length > 0) {
+    lines.push(
+      `- **UNLOCKED LORE VAULTS (SAFE TO REFERENCE):** ${locks.unlockedVaults.join("; ")}.`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function enforceNameLockOnNarration(
+  narration: string,
+  locks: RegistryLockState,
+  skipScrub = false,
+): string {
+  if (skipScrub || !locks.nameLocked || !locks.internalName) return narration;
+
+  const dividerMatch = VAULT_NARRATIVE_DIVIDER_RE.exec(narration);
+
+  // Do not censor if the AI legitimately unlocked the name in Scene Notes this turn
+  const oocHeader = dividerMatch ? narration.slice(0, dividerMatch.index) : "";
+  if (/\[NAME\s+UNLOCKED(?:\s+THIS\s+TURN)?\]/i.test(oocHeader)) {
+    return narration;
+  }
+
+  // Only scrub narrative prose after the NARRATIVE heading (leaves Scene Notes/OOC intact)
+  const splitPoint = dividerMatch ? dividerMatch.index + dividerMatch[0].length : 0;
+  const prefix = narration.slice(0, splitPoint);
+  const storyBody = narration.slice(splitPoint);
+
+  const primaryEpithet = locks.publicEpithets[0] ?? "the Apex";
+  const midSentenceEpithet = primaryEpithet.startsWith("The ")
+    ? `the ${primaryEpithet.slice(4)}`
+    : primaryEpithet;
+  const startSentenceEpithet =
+    primaryEpithet.charAt(0).toUpperCase() + primaryEpithet.slice(1);
+
+  const nameRe = new RegExp(`\\b${escapeVaultRegExp(locks.internalName)}\\b`, "gi");
+
+  const scrubbedStory = storyBody.replace(nameRe, (_match, offset: number, full: string) => {
+    const before = full.slice(0, offset);
+    const atSentenceStart =
+      before.trim().length === 0 ||
+      /(?:^|\n)\s*["“'*]*$/.test(before) ||
+      /[.!?]["”'*\s]+$/.test(before);
+    return atSentenceStart ? startSentenceEpithet : midSentenceEpithet;
+  });
+
+  return `${prefix}${scrubbedStory}`;
+}
