@@ -830,12 +830,6 @@ export default function RulesPage({ onBack, onSignIn, hasRulesUpdate = false, em
           {/* ==================== SUB-TAB 4: ADMIN DEV MODE ==================== */}
           {isWhitelistedAdmin && subTab === 'dev' && (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <DevModeStudio />
-            </div>
-          )}
-          {/* ==================== SUB-TAB 5: ADMIN DEV MODE ==================== */}
-          {isWhitelistedAdmin && subTab === 'dev' && (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <DevModeStudio
                 onRuleSaved={(slug, content) =>
                   setDrafts((current) => ({ ...current, [slug]: content }))
