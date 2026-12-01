@@ -118,115 +118,51 @@ function parseStatsFromChatMessages(messages: ChatMessage[], current: ParsedStat
   for (const m of messages) {
     if (m.role !== 'narrator') continue;
 
-    // Skip fenced Save Log / Summary / Register output turns
-    if (
-      !CLIENT_NARRATIVE_DIVIDER_RE.test(m.content) &&
-      /^\s*```(?:markdown)?\s*\n[\s\S]*?(?:DAILY SAVE LOG|NARRATIVE SUMMARY|GROTTO REGISTER)/i.test(
-        m.content.trim(),
-      )
-    ) {
-      continue;
-    }
-
-    // Only scan Block 1 & Block 2 (never let story prose below NARRATIVE hijack stats)
-    const dividerMatch = CLIENT_NARRATIVE_DIVIDER_RE.exec(m.content);
-    const metaRaw = dividerMatch ? m.content.slice(0, dividerMatch.index) : m.content;
-    const text = metaRaw.replace(/[*_~`]/g, '');
-
-    let gotStm = false;
-    let gotHp = false;
-    let gotLvl = false;
-    let gotXp = false;
-    let gotBondLvl = false;
-    let gotBondXp = false;
-
-    // 1. Structured Stat Tracker line (PRIMARY source of truth when present)
-    const trackerLine = text.match(/Stat Tracker:\s*([^\n]+)/i)?.[1];
-    if (trackerLine) {
-      const stm = trackerLine.match(/Stm\s*\[?\s*(\d+)\s*\/\s*(\d+)\s*\]?/i);
-      if (stm) {
-        result.stamina = parseInt(stm[1], 10);
-        result.max_stamina = parseInt(stm[2], 10);
-        gotStm = true;
-      }
-      const hp = trackerLine.match(/HP\s*\[?\s*(\d+)\s*\/\s*(\d+)\s*\]?/i);
-      if (hp) {
-        result.hp = parseInt(hp[1], 10);
-        result.max_hp = parseInt(hp[2], 10);
-        gotHp = true;
-      }
-      const lvl = trackerLine.match(/Lvl\s*\[?\s*(\d+)\s*\]?\s*\(\s*XP\s*\[?\s*(\d+)\s*\/\s*(\d+)/i);
-      if (lvl) {
-        result.level = Math.max(1, Math.min(20, parseInt(lvl[1], 10)));
-        result.xp = parseInt(lvl[2], 10);
-        gotLvl = true;
-        gotXp = true;
-      }
-      const bond = trackerLine.match(/Bond\s*\[?\s*(\d+)\s*\]?\s*\(\s*(?:Bond\s*)?XP\s*\[?\s*(\d+)\s*\/\s*(\d+)/i);
-      if (bond) {
-        result.bond_level = Math.max(1, Math.min(20, parseInt(bond[1], 10)));
-        result.bond_xp = result.bond_level >= 20 ? 0 : parseInt(bond[2], 10);
-        gotBondLvl = true;
-        gotBondXp = true;
+    // Isolate everything above the NARRATIVE heading (plain line scan — never breaks on blank lines)
+    const lines = m.content.split(/\r?\n/);
+    let metaEnd = lines.length;
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (trimmed.length > 0 && trimmed.length <= 40 && trimmed.replace(/[^A-Za-z]/g, '').toUpperCase() === 'NARRATIVE') {
+        metaEnd = i;
+        break;
       }
     }
 
-    // 2. Stamina fallback (ONLY if Stat Tracker didn't already provide it)
-    if (!gotStm) {
-      for (const natStm of text.matchAll(/\b(?:Stamina|Stm)\b[^.\n/]{0,40}?(\d+)\s*\/\s*(\d+)/gi)) {
-        result.stamina = parseInt(natStm[1], 10);
-        result.max_stamina = parseInt(natStm[2], 10);
-      }
+    const cleanMeta = lines
+      .slice(0, metaEnd)
+      .join('\n')
+      .replace(/[*_~`]/g, '')
+      .split('[')
+      .join('')
+      .split(']')
+      .join('');
+
+    const trackerLine = cleanMeta.match(/Stat\s+Tracker:\s*([^\n]+)/i)?.[1];
+    if (!trackerLine) continue;
+
+    const stm = trackerLine.match(/\bStm\s*(\d+)\s*\/\s*(\d+)/i);
+    if (stm) {
+      result.stamina = parseInt(stm[1], 10);
+      result.max_stamina = parseInt(stm[2], 10);
     }
 
-    // 3. Health / HP fallback
-    if (!gotHp) {
-      for (const natHp of text.matchAll(/\b(?:Health|HP)\b[^.\n/]{0,40}?(\d+)\s*\/\s*(\d+)/gi)) {
-        result.hp = parseInt(natHp[1], 10);
-        result.max_hp = parseInt(natHp[2], 10);
-      }
+    const hp = trackerLine.match(/\bHP\s*(\d+)\s*\/\s*(\d+)/i);
+    if (hp) {
+      result.hp = parseInt(hp[1], 10);
+      result.max_hp = parseInt(hp[2], 10);
     }
 
-    // 4. Global Level & XP fallbacks
-    if (!gotLvl) {
-      for (const natLvl of text.matchAll(/\b(?:Global\s+Level|Character\s+Level)\b[^.\n]{0,20}?(\d+)/gi)) {
-        result.level = Math.max(1, Math.min(20, parseInt(natLvl[1], 10)));
-      }
-    }
-    if (!gotXp) {
-      for (const natXp of text.matchAll(/\b(?:Current\s+XP|Character\s+XP|Global\s+XP)\b[^.\n/]{0,30}?(\d+)\s*\/\s*(\d+)/gi)) {
-        result.xp = parseInt(natXp[1], 10);
-      }
+    const lvl = trackerLine.match(/\bLvl\s*(\d+)\s*\(\s*XP\s*(\d+)\s*\/\s*(\d+)/i);
+    if (lvl) {
+      result.level = Math.max(1, Math.min(20, parseInt(lvl[1], 10)));
+      result.xp = parseInt(lvl[2], 10);
     }
 
-    // 5. Bond Level & Bond XP fallbacks (strictly blocks "Current Bond XP 18 -> 19/30" from matching as Level!)
-    if (!gotBondLvl || !gotBondXp) {
-      const bondMatches = Array.from(
-        text.matchAll(
-          /\b(?:Current\s+Bond(?!\s*XP\b)|Bond\s*(?:Level|Tier))\s*:?\s*(?:Level\s*|Tier\s*)?(\d+)\b[^\n\d]{1,30}?(\d+)\s*\/\s*(\d+)/gi,
-        ),
-      );
-      if (bondMatches.length > 0) {
-        const last = bondMatches[bondMatches.length - 1];
-        if (!gotBondLvl) result.bond_level = Math.max(1, Math.min(20, parseInt(last[1], 10)));
-        if (!gotBondXp) result.bond_xp = (result.bond_level ?? 1) >= 20 ? 0 : parseInt(last[2], 10);
-      } else {
-        if (!gotBondLvl) {
-          const bondLvlOnly = text.match(
-            /\b(?:Current\s+Bond(?!\s*XP\b)|Bond\s*(?:Level|Tier))\s*:?\s*(?:Level\s*|Tier\s*)?(\d+)\b/i,
-          );
-          if (bondLvlOnly) {
-            result.bond_level = Math.max(1, Math.min(20, parseInt(bondLvlOnly[1], 10)));
-          }
-        }
-        if (!gotBondXp) {
-          const bondXpMatches = Array.from(text.matchAll(/\bBond\s*XP\b[^\n]*?(\d+)\s*\/\s*(\d+)/gi));
-          if (bondXpMatches.length > 0) {
-            const lastXp = bondXpMatches[bondXpMatches.length - 1];
-            result.bond_xp = (result.bond_level ?? 1) >= 20 ? 0 : parseInt(lastXp[1], 10);
-          }
-        }
-      }
+    const bond = trackerLine.match(/\bBond\s*(\d+)\s*\(\s*(?:Bond\s*)?XP\s*(\d+)\s*\/\s*(\d+)/i);
+    if (bond) {
+      result.bond_level = Math.max(1, Math.min(20, parseInt(bond[1], 10)));
+      result.bond_xp = result.bond_level >= 20 ? 0 : parseInt(bond[2], 10);
     }
   }
 
