@@ -12,19 +12,13 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
 };
 
-const CORE_RULE_SLUGS = [
-  "universal-core-engine",
-  "universal-game-templates",
-  "medicinal-algae-quick-reference",
-  "lets-play-mermaids-world-lore",
-];
-
 const EXTRAS_CATEGORIES =
   "General, Custom Mechanic, Homebrew Item, NPC Detail, Location Detail, Lore, Songs & Chants (value: songs), Reference, Temporary Content";
 
 // Same provider/model mapping the game uses so the player's bound model works.
 const PROVIDER_MODELS: Record<string, string> = {
   "deepseek-flash": "deepseek-flash",
+  "deepseek-v4-flash": "deepseek-flash",
   "deepseek-v4-pro": "deepseek-v4-pro",
   "openai-gpt4o-mini": "gpt-4o-mini",
   "openai-gpt4o": "gpt-4o",
@@ -59,24 +53,59 @@ interface HelperRequestBody {
   aiModel?: string;
 }
 
+interface RuleDoc {
+  slug: string;
+  title: string;
+  content: string;
+  isCharacterPlugin: boolean;
+}
+
 interface RuleChunk {
   docSlug: string;
   docTitle: string;
   heading: string;
   content: string;
+  isCharacterPlugin: boolean;
 }
 
+const STOP_WORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by",
+  "can", "could", "did", "do", "does", "doing", "done", "for", "from", "get",
+  "got", "had", "has", "have", "he", "her", "here", "him", "his", "how", "if",
+  "in", "into", "is", "it", "its", "just", "know", "like", "me", "more", "my",
+  "need", "no", "not", "now", "of", "on", "one", "or", "our", "out", "please",
+  "really", "she", "should", "so", "some", "tell", "than", "that", "the",
+  "their", "them", "then", "there", "these", "they", "this", "those", "to",
+  "too", "up", "us", "use", "using", "want", "was", "we", "were", "what",
+  "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
+]);
+
 const SYNONYM_GROUPS: string[][] = [
-  ["hp", "health", "damage", "injury", "wound", "hurt", "dying"],
-  ["stm", "stamina", "exhaustion", "rest", "tired", "energy"],
-  ["bond", "romance", "affection", "apex", "love", "heart"],
-  ["save", "log", "daily", "checkpoint", "save progress"],
-  ["sleep", "night", "halt", "morning", "proceed", "day"],
-  ["travel", "map", "grotto", "waystation", "location", "region"],
-  ["dice", "roll", "d20", "dc", "check", "skill"],
-  ["algae", "heal", "medicine", "herb", "medic", "apothecary"],
-  ["xp", "level", "leveling", "experience"],
+  ["hp", "health", "damage", "injury", "wound", "hurt", "dying", "scar", "game over"],
+  ["stm", "stamina", "exhaustion", "rest", "tired", "energy", "hungry", "starving", "wake"],
+  ["bond", "romance", "affection", "apex", "love", "heart", "mate", "mates", "courtship"],
+  ["save", "log", "daily", "checkpoint", "save progress", "template"],
+  ["sleep", "night", "halt", "morning", "proceed", "day", "nightfall", "dark", "clock", "time", "phase"],
+  ["travel", "map", "grotto", "waystation", "location", "region", "zone", "outer", "inner", "arrival", "chain"],
+  ["dice", "roll", "d20", "dc", "check", "skill", "modifier", "score", "advantage", "disadvantage", "ocean", "abyssal", "perfect"],
+  ["algae", "heal", "medicine", "herb", "medic", "apothecary", "infection", "cure", "flora", "poison"],
+  ["xp", "level", "leveling", "experience", "bonus", "legacy", "mark", "adaptation", "mutation", "milestone"],
+  ["weather", "storm", "bloom", "current", "surge", "thermal", "chill", "murk", "condition", "season", "spring", "summer", "fall", "winter"],
+  ["pressure", "gauge", "encounter", "predator", "threat", "cannibalistic", "rival", "hostile", "wandering", "gentle"],
+  ["food", "foraging", "hunt", "spoil", "spoilage", "trap", "decay", "bivalve", "clams", "inventory", "bag"],
+  ["offspring", "pup", "infant", "juvenile", "twins", "gestation", "pregnant", "birth", "feeding", "quota", "sacrifice"],
+  ["mating", "frenzy", "heat", "season", "lockdown", "absence", "leave"],
+  ["triad", "surrogate", "kip", "translator", "pet", "companion", "domesticate", "wishlist", "register"],
+  ["evasion", "camouflage", "speed", "perception", "endurance", "nesting", "charm", "combat", "fight", "flee", "chase"],
 ];
+
+// Headings that contain canon Apex/Surrogate spoilers (stripped together with all nested child headings)
+const SPOILER_HEADING_RE =
+  /\b(lore\s*vaults?|backstory|secret\s*history|hidden\s*(?:history|past|truth|motives?|lore|name)|true\s*name|name\s*unlock|heart\s*events?|scripted\s*(?:beats?|events?|scenes?)|bond\s*(?:ladder|tiers?|milestones?|stages?|progression)|emotional\s*arc|trauma|origin\s*story|private\s*(?:thoughts?|notes?|lore)|gm\s*(?:only|secrets?)|spoilers?|plot\s*twists?|catalyst\s*secret|confession|ending|mated\s*state|vault\s*\d)\b/i;
+
+// Individual lines inside kept sections that might leak locked vault facts
+const SPOILER_LINE_RE =
+  /\b(lore\s*vault|locked\s*secret|true\s*name\s*:|secret\s*backstory|gm\s*only\s*:)\b/i;
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -89,22 +118,100 @@ function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function chunkByHeadings(docSlug: string, docTitle: string, content: string): RuleChunk[] {
+function isCharacterPluginSlug(slug: string): boolean {
+  const s = slug.toLowerCase();
+  if (s === "triad-core" || s === "npc-kip-translator") return false;
+  return s.startsWith("apex-") || s.startsWith("triad-");
+}
+
+function formatSlugTitle(slug: string): string {
+  return slug
+    .replace(/^(apex|triad|npc)-/i, (_, prefix: string) => `${prefix.toUpperCase()}: `)
+    .replace(/-/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Strips Lore Vaults, Backstory, Secrets, Heart Events, and Bond Tier reveal trees
+ * from Apex / Triad Surrogate plugins while preserving mechanical rules, species traits,
+ * absence/lockdown/infection rules, and spoiler-free gameplay guidance.
+ */
+function sanitizeSpoilerPlugin(content: string): string {
+  const lines = content.split("\n");
+  const kept: string[] = [];
+  const headingRegex = /^(#{1,4})\s+(.*)$/;
+  let skipUntilLevel = 0; // >0 means we are inside a spoiler heading of this depth
+
+  for (const line of lines) {
+    const match = line.match(headingRegex);
+    if (match) {
+      const level = match[1].length;
+      const title = match[2].trim();
+
+      // If we reached an equal or higher heading, exit the skipped spoiler subtree
+      if (skipUntilLevel > 0 && level <= skipUntilLevel) {
+        skipUntilLevel = 0;
+      }
+
+      if (skipUntilLevel > 0) {
+        continue;
+      }
+
+      if (SPOILER_HEADING_RE.test(title)) {
+        skipUntilLevel = level;
+        continue;
+      }
+
+      kept.push(line);
+      continue;
+    }
+
+    if (skipUntilLevel > 0) continue;
+    if (SPOILER_LINE_RE.test(line)) continue;
+
+    kept.push(line);
+  }
+
+  return kept.join("\n").trim();
+}
+
+/**
+ * Splits a rule document by Markdown headings while preserving parent breadcrumbs
+ * (e.g., "MODULE 6: COMBAT › Graduated Failure Ladder") so subheadings stay searchable.
+ */
+function chunkByHeadings(doc: RuleDoc): RuleChunk[] {
   const chunks: RuleChunk[] = [];
   const headingRegex = /^(#{1,4})\s+(.*)$/;
-  let currentHeading = docTitle;
+  const stack: Array<{ level: number; title: string }> = [];
+  let currentHeading = doc.title;
   let currentLines: string[] = [];
 
   const push = () => {
     const text = currentLines.join("\n").trim();
-    if (text) chunks.push({ docSlug, docTitle, heading: currentHeading, content: text });
+    if (text) {
+      chunks.push({
+        docSlug: doc.slug,
+        docTitle: doc.title,
+        heading: currentHeading,
+        content: text,
+        isCharacterPlugin: doc.isCharacterPlugin,
+      });
+    }
   };
 
-  for (const line of content.split("\n")) {
+  for (const line of doc.content.split("\n")) {
     const match = line.match(headingRegex);
     if (match) {
       push();
-      currentHeading = match[2].trim() || docTitle;
+      const level = match[1].length;
+      const title = match[2].trim() || doc.title;
+
+      while (stack.length > 0 && stack[stack.length - 1].level >= level) {
+        stack.pop();
+      }
+      stack.push({ level, title });
+
+      currentHeading = stack.map((s) => s.title).join(" › ");
       currentLines = [];
     } else {
       currentLines.push(line);
@@ -115,34 +222,97 @@ function chunkByHeadings(docSlug: string, docTitle: string, content: string): Ru
 }
 
 function tokenize(text: string): string[] {
-  return text
+  const raw = text
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((token) => token.length >= 2);
+    .filter((token) => token.length >= 2 && !STOP_WORDS.has(token));
+  return Array.from(new Set(raw));
 }
 
-function scoreChunks(chunks: RuleChunk[], message: string): RuleChunk[] {
-  const messageTokens = tokenize(message);
-  if (messageTokens.length === 0) return chunks.slice(0, 8);
+function isPluginRelevantToQuery(doc: RuleDoc, queryText: string): boolean {
+  const q = queryText.toLowerCase();
+  // General questions about apexes/surrogates allow mechanical snippets
+  if (/\b(apex|apexes|primary\s+mate|surrogate|triad)\b/i.test(q)) {
+    // If the player named a SPECIFIC plugin, prioritize only matching plugins
+    const slugWords = doc.slug
+      .replace(/^(apex|triad)-/i, "")
+      .split("-")
+      .filter((w) => w.length >= 3);
+    const titleWords = tokenize(doc.title).filter((w) => w !== "apex" && w !== "triad" && w !== "plugin");
+    const identifiers = Array.from(new Set([...slugWords, ...titleWords]));
+    if (identifiers.some((id) => q.includes(id))) return true;
+  }
 
-  const scored = chunks.map((chunk) => {
+  // Direct match on the plugin's slug/title words (e.g., "severin", "ezra", "malibu", "orca", "shark")
+  const slugWords = doc.slug
+    .replace(/^(apex|triad)-/i, "")
+    .split("-")
+    .filter((w) => w.length >= 3);
+  const titleWords = tokenize(doc.title).filter((w) => w !== "apex" && w !== "triad" && w !== "plugin");
+  const identifiers = Array.from(new Set([...slugWords, ...titleWords]));
+  if (identifiers.some((id) => q.includes(id))) return true;
+
+  // Also check the first 400 chars of the sanitized plugin for species/epithet keywords
+  const introTokens = tokenize(doc.content.slice(0, 400));
+  const queryTokens = tokenize(q);
+  const overlap = queryTokens.filter((t) => t.length >= 4 && introTokens.includes(t));
+  return overlap.length >= 2;
+}
+
+function scoreChunks(chunks: RuleChunk[], message: string, prevUserMessage = ""): RuleChunk[] {
+  const primaryTokens = tokenize(message);
+  // Carry over prior turn keywords when the current message is a short follow-up
+  const contextTokens =
+    primaryTokens.length < 8 && prevUserMessage
+      ? tokenize(prevUserMessage).filter((t) => !primaryTokens.includes(t))
+      : [];
+
+  if (primaryTokens.length === 0 && contextTokens.length === 0) {
+    return chunks.filter((c) => !c.isCharacterPlugin).slice(0, 12);
+  }
+
+  const scoreTextWithTokens = (
+    chunk: RuleChunk,
+    tokens: string[],
+    weight: number,
+  ): number => {
+    if (tokens.length === 0) return 0;
+    const titleLower = chunk.docTitle.toLowerCase();
+    const slugLower = chunk.docSlug.toLowerCase();
     const headingLower = chunk.heading.toLowerCase();
     const bodyLower = chunk.content.toLowerCase();
     let score = 0;
 
-    for (const token of messageTokens) {
-      if (headingLower.includes(token)) score += 2;
-      else if (bodyLower.includes(token)) score += 1;
-    }
+    for (const token of tokens) {
+      const exactRe = new RegExp(`\\b${escapeRegex(token)}`, "i");
+      if (exactRe.test(titleLower) || slugLower.includes(token)) score += 3.5 * weight;
+      if (exactRe.test(headingLower)) score += 3 * weight;
+      else if (headingLower.includes(token)) score += 1.8 * weight;
 
-    for (const group of SYNONYM_GROUPS) {
-      if (!group.some((word) => messageTokens.includes(word))) continue;
-      for (const word of group) {
-        if (headingLower.includes(word)) score += 1.5;
-        else if (bodyLower.includes(word)) score += 0.5;
+      if (exactRe.test(bodyLower)) {
+        // Count up to 4 occurrences so focused sections beat passing mentions
+        const hits = (bodyLower.match(new RegExp(`\\b${escapeRegex(token)}`, "gi")) ?? []).length;
+        score += Math.min(4, hits) * 1.1 * weight;
+      } else if (bodyLower.includes(token)) {
+        score += 0.6 * weight;
       }
     }
 
+    for (const group of SYNONYM_GROUPS) {
+      if (!group.some((word) => tokens.some((t) => word === t || word.includes(t)))) continue;
+      for (const word of group) {
+        if (headingLower.includes(word)) score += 1.5 * weight;
+        else if (bodyLower.includes(word)) score += 0.45 * weight;
+      }
+    }
+
+    return score;
+  };
+
+  const scored = chunks.map((chunk) => {
+    const score =
+      scoreTextWithTokens(chunk, primaryTokens, 1.0) +
+      scoreTextWithTokens(chunk, contextTokens, 0.45);
     return { chunk, score };
   });
 
@@ -152,8 +322,12 @@ function scoreChunks(chunks: RuleChunk[], message: string): RuleChunk[] {
     .map((entry) => entry.chunk);
 }
 
-function buildRuleSources(chunks: RuleChunk[]): { text: string; sources: Array<{ docTitle: string; heading: string }> } {
-  const MAX_WORDS = 24000;
+function buildRuleSources(chunks: RuleChunk[]): {
+  text: string;
+  sources: Array<{ docTitle: string; heading: string }>;
+} {
+  const MAX_WORDS = 18000;
+  const MAX_CHUNKS = 20;
   let wordCount = 0;
   const used: RuleChunk[] = [];
   const sources: Array<{ docTitle: string; heading: string }> = [];
@@ -170,11 +344,14 @@ function buildRuleSources(chunks: RuleChunk[]): { text: string; sources: Array<{
       seen.add(key);
       sources.push({ docTitle: chunk.docTitle, heading: chunk.heading });
     }
-    if (used.length >= 8) break;
+    if (used.length >= MAX_CHUNKS) break;
   }
 
   const text = used
-    .map((chunk) => `--- Source: ${chunk.docTitle} • ${chunk.heading} ---\n${chunk.content}`)
+    .map((chunk) => {
+      const tag = chunk.isCharacterPlugin ? " [MECHANICS ONLY — SPOILERS STRIPPED]" : "";
+      return `--- Source: ${chunk.docTitle} • ${chunk.heading}${tag} ---\n${chunk.content}`;
+    })
     .join("\n\n");
   return { text, sources };
 }
@@ -213,6 +390,7 @@ function extractStructuralOutline(text: string): string {
 
 function buildHelperSystemPrompt(
   ruleSourcesText: string,
+  loadedCodexTitles: string[],
   charactersBlock: string,
   blankApexOutline: string,
   extraHelpActive: boolean,
@@ -222,8 +400,13 @@ function buildHelperSystemPrompt(
 
 GROUNDED ACCURACY (NotebookLM style):
 - Answer mechanics questions strictly from the <rule_sources> excerpts below and naturally reference the rule document and section name (e.g., "Universal Core Engine • Time Passage").
-- If the answer is not in the retrieved excerpts, say so honestly instead of inventing mechanics, and suggest which document or section the player might check.
-- Bond starts at Level 1, and each new Bond tier costs bondLevel * 10 XP.
+- If the answer is not in the retrieved excerpts, say so honestly instead of inventing mechanics, and suggest which Codex document the player might check (available Codex documents: ${loadedCodexTitles.join(", ") || "Core Rules"}).
+- Bond starts at Level 1, and each new Bond tier costs bondLevel * 10 XP (hard-capped at Level 20).
+
+STRICT NO-SPOILER FENCE FOR APEXES & TRIAD NPCS (ABSOLUTE):
+- You MAY freely help players with an Apex's or Triad NPC's **gameplay mechanics, survival tips, observable species traits, playstyle difficulty, absence/lockdown/infection/weather rules, and general Bond-building advice** using the sanitized excerpts in <rule_sources>.
+- You are STRICTLY FORBIDDEN from revealing **Lore Vault contents, secret backstories, hidden pasts/trauma, unrevealed motives, locked true names (unless the player already used that name), scripted Heart Events, or unreached Bond-tier plot twists**.
+- If a player directly asks for an Apex's secret backstory or Lore Vault details, gently decline and let them know those secrets are meant to be discovered in play through Bond progression and Lore Vault unlocks, then offer spoiler-free mechanical or survival tips instead.
 
 COMPLETE SEPARATION FROM GAMEPLAY (absolute):
 - NEVER use the game's [SYSTEM CALCULATION] / OOC / NARRATIVE output format.
@@ -238,7 +421,7 @@ FORMAT:
   sections.push(
     ruleSourcesText
       ? `<rule_sources>\n${ruleSourcesText}\n</rule_sources>`
-      : `<rule_sources>\nNo rule excerpts matched this question. Answer from general familiarity with the game's structure but clearly say you could not find a specific rule excerpt to cite.\n</rule_sources>`,
+      : `<rule_sources>\nNo rule excerpts matched this question. Answer only from general familiarity with the game's structure and clearly say you could not find a specific rule excerpt to cite.\n</rule_sources>`,
   );
 
   if (charactersBlock) {
@@ -406,76 +589,95 @@ Deno.serve(async (req: Request) => {
       .slice(-10)
       .map((m) => ({ role: m.role, content: m.content.slice(0, 16000) }));
 
-    // ---- 2. Load the user's own core rule documents (RLS-scoped) ----
+    const prevUserMessage = [...history].reverse().find((m) => m.role === "user")?.content ?? "";
+
+    // ---- 2. Load ALL Codex rule documents (user's own first + active store cartridge fallback) ----
     const { data: ruleRows } = await userClient
       .from("rule_documents")
-      .select("slug, title, content")
-      .in("slug", CORE_RULE_SLUGS);
+      .select("slug, title, content");
 
-    const docs: Array<{ slug: string; title: string; content: string }> = [];
     const bySlug = new Map<string, { title: string; content: string }>();
     for (const row of ruleRows ?? []) {
-      if (row.content && row.content.trim()) {
-        bySlug.set(row.slug, { title: row.title, content: row.content });
+      if (row.slug && row.content && row.content.trim()) {
+        bySlug.set(row.slug, {
+          title: (row.title && row.title.trim()) || formatSlugTitle(row.slug),
+          content: row.content,
+        });
       }
     }
 
-    // ---- New-player fallback: read core rules from the active store cartridge ----
-    const missingSlugs = CORE_RULE_SLUGS.filter((slug) => !bySlug.has(slug));
-    if (missingSlugs.length > 0) {
-      const { data: cartridgeRows } = await userClient
-        .from("store_cartridges")
-        .select("payload")
-        .eq("is_active", true)
-        .order("uploaded_at", { ascending: false })
-        .limit(1);
-      const rules = (cartridgeRows?.[0]?.payload as { rules?: Array<{ slug: string; title: string; content: string }> })
+    // Merge any Codex documents from the active store cartridge that aren't in the user's rule_documents yet
+    const { data: cartridgeRows } = await userClient
+      .from("store_cartridges")
+      .select("payload")
+      .eq("is_active", true)
+      .order("uploaded_at", { ascending: false })
+      .limit(1);
+
+    const cartridgeRules =
+      (cartridgeRows?.[0]?.payload as { rules?: Array<{ slug: string; title?: string; content?: string }> })
         ?.rules ?? [];
-      for (const rule of rules) {
-        if (missingSlugs.includes(rule.slug) && rule.content?.trim() && !bySlug.has(rule.slug)) {
-          bySlug.set(rule.slug, { title: rule.title, content: rule.content });
-        }
+
+    for (const rule of cartridgeRules) {
+      if (rule.slug && rule.content?.trim() && !bySlug.has(rule.slug)) {
+        bySlug.set(rule.slug, {
+          title: (rule.title && rule.title.trim()) || formatSlugTitle(rule.slug),
+          content: rule.content,
+        });
       }
     }
 
-    for (const slug of CORE_RULE_SLUGS) {
-      const doc = bySlug.get(slug);
-      if (doc) docs.push({ slug, title: doc.title, content: doc.content });
+    // Classify every loaded Codex doc and sanitize Apex / Triad Surrogate plugins to block spoilers
+    const generalDocs: RuleDoc[] = [];
+    const pluginDocs: RuleDoc[] = [];
+    let rawApexForOutline = "";
+
+    for (const [slug, doc] of bySlug.entries()) {
+      const isPlugin = isCharacterPluginSlug(slug);
+      if (isPlugin) {
+        if (!rawApexForOutline && slug.startsWith("apex-")) {
+          rawApexForOutline = doc.content;
+        }
+        const sanitized = sanitizeSpoilerPlugin(doc.content);
+        if (sanitized) {
+          pluginDocs.push({
+            slug,
+            title: doc.title,
+            content: sanitized,
+            isCharacterPlugin: true,
+          });
+        }
+      } else {
+        generalDocs.push({
+          slug,
+          title: doc.title,
+          content: doc.content,
+          isCharacterPlugin: false,
+        });
+      }
     }
 
-    // ---- 3. Chunk + score + inject top rule chunks (core rules only, zero spoilers) ----
+    // ---- 3. Chunk + score across ALL general Codex docs + relevant spoiler-free character plugins ----
+    const combinedQuery = `${message} ${prevUserMessage}`.trim();
+    const activePlugins = pluginDocs.filter((doc) => isPluginRelevantToQuery(doc, combinedQuery));
+    const docsToSearch = [...generalDocs, ...activePlugins];
+
     const allChunks: RuleChunk[] = [];
-    for (const doc of docs) {
+    for (const doc of docsToSearch) {
       console.log(
-        `rules-helper rule loaded: ${doc.slug} — ${doc.content.length} chars`,
+        `rules-helper rule loaded: ${doc.slug} (${doc.isCharacterPlugin ? "sanitized-plugin" : "codex"}) — ${doc.content.length} chars`,
       );
-      allChunks.push(...chunkByHeadings(doc.slug, doc.title, doc.content));
+      allChunks.push(...chunkByHeadings(doc));
     }
-    const ranked = scoreChunks(allChunks, message);
+
+    const ranked = scoreChunks(allChunks, message, prevUserMessage);
     const { text: ruleSourcesText, sources } = buildRuleSources(ranked);
+    const loadedCodexTitles = generalDocs.map((d) => d.title);
 
     // ---- 4. Blank Apex template outline (structure only, no canon spoilers) ----
     let blankApexOutline = "";
-    if (looksLikeBlankApexRequest(message, body.requestType)) {
-      const { data: apexRows } = await userClient
-        .from("rule_documents")
-        .select("content")
-        .like("slug", "apex-%")
-        .limit(1);
-      let apexRaw = apexRows?.[0]?.content ?? "";
-      if (!apexRaw) {
-        const { data: cartridgeRows } = await userClient
-          .from("store_cartridges")
-          .select("payload")
-          .eq("is_active", true)
-          .order("uploaded_at", { ascending: false })
-          .limit(1);
-        const rules = (cartridgeRows?.[0]?.payload as { rules?: Array<{ slug: string; content: string }> })?.rules ?? [];
-        apexRaw = rules.find((rule) => rule.slug.startsWith("apex-") && rule.content)?.content ?? "";
-      }
-      if (apexRaw) {
-        blankApexOutline = extractStructuralOutline(apexRaw);
-      }
+    if (looksLikeBlankApexRequest(message, body.requestType) && rawApexForOutline) {
+      blankApexOutline = extractStructuralOutline(rawApexForOutline);
     }
 
     const extraHelpActive = looksLikeExtraHelp(message, body.requestType);
@@ -530,7 +732,6 @@ Deno.serve(async (req: Request) => {
       : [];
 
     if (selectedIds.length > 0) {
-      // Explicit picker selection: inject ONLY those characters, strictly scoped to the caller
       const { data: selectedRows } = await userClient
         .from("characters")
         .select("id, name, concept, traits, emoji")
@@ -547,8 +748,6 @@ Deno.serve(async (req: Request) => {
         }
       }
     } else {
-      // No selection: NEVER dump all characters. Inject one ONLY if the player
-      // explicitly names it; otherwise leave the block empty.
       if (looksLikeCharacterQuestion(message) || /\b(character|characters|mermaid|merfolk|playthrough|stats|traits)\b/i.test(message)) {
         const { data: nameRows } = await userClient
           .from("characters")
@@ -604,7 +803,13 @@ Deno.serve(async (req: Request) => {
     }
 
     // ---- 7. Build prompt + call provider (10-message sliding window) ----
-    let systemPrompt = buildHelperSystemPrompt(ruleSourcesText, charactersBlock, blankApexOutline, extraHelpActive);
+    let systemPrompt = buildHelperSystemPrompt(
+      ruleSourcesText,
+      loadedCodexTitles,
+      charactersBlock,
+      blankApexOutline,
+      extraHelpActive,
+    );
     if (!charactersBlock && looksLikeCharacterQuestion(message)) {
       systemPrompt +=
         "\n\nCHARACTER CONTEXT NOTE: The player asked about their character but no character is attached to this question. Answer the rules side of their question, then gently remind them they can pick one of their saved characters from the Character Context dropdown above the chat for personalized advice. Do NOT invent character details.";
