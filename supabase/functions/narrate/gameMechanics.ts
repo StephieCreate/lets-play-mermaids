@@ -814,14 +814,27 @@ export function applyCommandInterceptors(
 
   // --- ACTIVE GAMEPLAY STANDBY ROLLS (v5.14.1 Cooperative Advantage/Disadvantage + Arrival Roll) ---
   else if (currentGameState === "ACTIVE") {
-    const hasManualRoll = /\b(d20|roll|rolled)\s*[:=]?\s*\d+|\(\(d20\s*=\s*\d+\)\)/i.test(body.playerInput);
+    const explicitTagMatch = body.playerInput.match(
+      /\(\(d20\s*=\s*(\d+)(?:\s*,\s*(\d+))?\)\)/i,
+    );
+    const proseRollMatch = explicitTagMatch
+      ? null
+      : body.playerInput.match(/\b(?:d20|roll|rolled)\s*[:=]?\s*(\d+)\b/i);
+
     const actionCandidateRegex =
       /\b(attack|strike|bite|dodge|evade|flee|hide|sneak|swim|chase|forage|hunt|search|build|craft|dig|heal|sing|avoid|restrain|lunge|climb|pry|scavenge|track|leap|dart|patrol|explore|inspect|investigate|convince|persuade|soothe|calm)\b/i;
 
     const oceanDie = Math.floor(Math.random() * 20) + 1;
 
-    if (hasManualRoll) {
-      body.playerInput += `\n\n((OCEAN_ROLL d20=${oceanDie}))\n[SYSTEM_RULE — COOPERATIVE OCEAN DIE]: The player supplied a manual d20. Run the Check Gate first. If the check has **Advantage** or **Disadvantage** (and is NOT a fixed narrative gate), use **${oceanDie}** as The Ocean's Roll alongside the player's die (take higher for Advantage, lower for Disadvantage). If it is a Standard single roll or no check is needed, ignore ((OCEAN_ROLL d20=${oceanDie})).`;
+    if (explicitTagMatch || proseRollMatch) {
+      const playerRoll1 = explicitTagMatch ? explicitTagMatch[1] : proseRollMatch![1];
+      const playerRoll2 = explicitTagMatch ? explicitTagMatch[2] : undefined;
+
+      if (playerRoll2) {
+        body.playerInput += `\n\n((OCEAN_ROLL unused_player_rolled_both | LOCKED_PLAYER_MANUAL_d20=${playerRoll1},${playerRoll2}))\n[SYSTEM_RULE — LOCKED PLAYER MANUAL ROLLS]: The player explicitly rolled TWO manual dice: **${playerRoll1}** and **${playerRoll2}**. NEVER invent, substitute, or silently discard them. If a check, persuasion attempt, or Lore Vault / Apex secret probe applies (Fixed Narrative Gates like Lore Vault Charm DC 20 use ONLY the first manual die **${playerRoll1}** and ignore Advantage/Disadvantage), resolve the math honestly using the player's locked number(s) and enforce failure if it misses the DC.`;
+      } else {
+        body.playerInput += `\n\n((OCEAN_ROLL secondary_only_d20=${oceanDie} | LOCKED_PLAYER_MANUAL_d20=${playerRoll1}))\n[SYSTEM_RULE — LOCKED PLAYER MANUAL ROLL]: The player explicitly rolled **${playerRoll1}** on 1d20.\n1. **PLAYER'S ROLL IS LOCKED AT ${playerRoll1}:** You are STRICTLY FORBIDDEN from substituting ${oceanDie} or any other number for the player's roll.\n2. **HONOR MANUAL ROLLS ON SOCIAL / LORE VAULT PROBES:** When the player supplies a manual \`((d20=${playerRoll1}))\` while questioning an Apex, probing a **LOCKED Lore Vault**, testing a boundary, or attempting persuasion/Charm, it is NOT "free conversation." Run the required check (e.g., Fixed Narrative Gate **Charm DC 20** or the active plugin's unlock DC) using **${playerRoll1}** and enforce failure honestly if the total misses the DC. Only discard a manual roll on purely casual chatter with zero stakes, zero persuasion, and zero secret/vault probing.\n3. **SECONDARY OCEAN DIE (${oceanDie}) RULES:** ONLY use **${oceanDie}** as the second die ("The Ocean's Roll") if genuine **Advantage** or **Disadvantage** applies to a non-fixed check. On Standard single rolls AND all **Fixed Narrative Gates** (Lore Vaults, Apex secret Charm DC 20, Catalyst DC 25, Chase Play DC 20), IGNORE **${oceanDie}** completely and use ONLY the player's **${playerRoll1}**.`;
+      }
     } else if (actionCandidateRegex.test(body.playerInput)) {
       const standbyRoll = Math.floor(Math.random() * 20) + 1;
       body.playerInput += `\n\n((APP_ROLL d20=${standbyRoll} | OCEAN_ROLL d20=${oceanDie}))\n[SYSTEM_RULE — STANDBY ROLL PROTOCOL]: The backend pre-supplied standby dice (Player Die: ${standbyRoll}, Ocean's Die: ${oceanDie}) because no manual roll was provided. This is NOT intent to force a check.\n1. Run the Check Gate first. If no uncertain outcome exists, IGNORE both dice completely.\n2. If a Standard check is required, set Base DC first and use **${standbyRoll}** as the RNG Seed.\n3. If **Advantage** or **Disadvantage** applies (and it is NOT a fixed narrative gate), use **${standbyRoll}** as Player's Roll and **${oceanDie}** as The Ocean's Roll (take higher for Advantage, lower for Disadvantage).`;
@@ -996,6 +1009,7 @@ export function buildLoreVaultGateDirective(locks: RegistryLockState): string {
       `- **LOCKED LORE VAULTS (DO NOT REVEAL OR EXPLAIN):** ${locks.lockedVaults.join("; ")}.`,
       `  - You may depict observable physical marks (e.g., scars, habits, silence) as *observed, origin unknown*, but you are STRICTLY FORBIDDEN from revealing, confirming, or hinting away the backstory/secrets inside any LOCKED vault.`,
       `  - **Vault Unlock Escape Hatch:** Only if the player explicitly fulfills a vault's plugin unlock requirement in this exact scene may you reveal it — and you MUST log \`[LORE VAULT UNLOCKED: <Vault Name>]\` in Scene Notes / OOC.`,
+      `  - **Probing a Locked Vault Requires a Check:** If the player asks about, presses on, or tries to coax out a LOCKED Lore Vault, trauma, or guarded Apex secret, NEVER dismiss it as "free conversation." Enforce the required Fixed Narrative Gate check (Charm DC 20 or the plugin's specified unlock check; ignore environmental Advantage/Disadvantage) using the player's locked manual roll, and enforce failure honestly if it misses the DC.`,
     );
   }
 

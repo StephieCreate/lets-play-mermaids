@@ -3,11 +3,11 @@
   "functions": {
     "narrate": {
       "hasChanged": false,
-      "hash": "6862548ef0ee488f1aa6dbb4111d6ecbf8049890efbf53d30b12ce4dbad00798"
+      "hash": "23fec0328c3d86fa58759accd3d276b37dce63295645c1c5ff49a2b2d1b65a3d"
     },
     "rules-helper": {
       "hasChanged": false,
-      "hash": "dced56b2e2cecb198fd8abd4af41f27e6f4449d93f3cb4934b2aad25893a0729"
+      "hash": "bf1e3637c4976082e578d315a66cf2456905e73332407b470c717dc85c56bba1"
     }
   }
 }
