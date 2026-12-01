@@ -2,14 +2,12 @@
 // Dedicated modifier module for DeepSeek Flash (deepseek-flash).
 // Keeps Flash-specific prompt rails and reasoning settings isolated from DeepSeek V4 Pro & other APIs.
 
-// Type alias (breed standard): defines the shape of the tuning package returned to index.ts
 export interface DeepSeekFlashTuning {
   extraSystemNote: string;
   reasoningEffort: "none" | "low" | "high";
 }
 
 // === [SEARCH: FLASH MODEL DETECTOR] ===
-// Pure function (DNA test): returns true ONLY when the player is running deepseek-flash (or legacy Flash aliases)
 export function isDeepSeekFlash(model?: string | null): boolean {
   if (!model) return false;
   const normalized = model.trim().toLowerCase();
@@ -29,35 +27,41 @@ export function isSaveOrMaintenanceInput(playerInput?: string | null): boolean {
 }
 
 // === [SEARCH: FLASH NORMAL RP RAIL] ===
-// Constant (const — locked allele): stops Flash from over-policing, inventing hoops, or chaining run-on sentences
 const FLASH_RP_RAIL = `
-[MODEL TUNING — DEEPSEEK FLASH PACING & PROSE RAIL]
-- Follow the active rules cleanly without over-explaining, over-auditing, or inventing extra mechanical hoops.
-- Never argue with or stall explicit player agency. Honor declared actions, travel, and scene exits directly.
-- Keep rolls, difficulty, and consequences strictly proportional to the scene — do not overcompensate or pad mechanics.
-- NO RUN-ON CHAINS: Never glue more than two clauses together with ", and" in a single sentence. Split ", and" splices into clean, separate sentences.
-- SENTENCE RHYTHM: Never stack three long sentences (20+ words) in a row. After a rolling sensory sentence, drop into one or two short, blunt declarative sentences (4–12 words) to give the scene impact and breath.
-- DECISIVE VERBS (MODULE 5): Strictly ban filter words — never write "seems," "seeming," "appears," "appearing," "tries to," or "as if." State the physical action directly.
+[MODEL TUNING — DEEPSEEK FLASH AGENCY, PROSE & LEAN BLOCK RAIL]
+1. STRICT PLAYER AGENCY (ZERO GOD-MODDING / ZERO PUPPETEERING):
+   - NEVER invent unrequested physical actions, decisions, dialogue, physical touch, or intimacy for the player character ("you").
+   - If the player asks a question or declares ONE action, resolve ONLY that exact declared action, show the environment and the Apex's/NPCs' observable reactions, and HARD STOP to hand control back.
+   - NEVER puppet the player through follow-up steps (e.g., do NOT write her taking his hand, swimming to a new spot, pressing into his chest, lingering against him, or speaking words she did not type). If an NPC extends a hand or makes an offer, STOP right there and let the player decide how to respond.
+   - Build depth through atmosphere, physical space, and NPC behavior — NEVER by piloting the player across extra beats.
+
+2. LEAN SYSTEM BLOCKS (MATCH PRO — NO VISIBLE SCRATCHPAD):
+   - BLOCK 1 ([SYSTEM CALCULATION]): Keep every bullet crisp and minimal (one short line per field: Action, Skill Used, Effective DC, Condition, Roll(s), Final Sum, Outcome, plus 1-line Stamina/Health/Absence Audits ONLY when changed). Do NOT add parenthetical essays, Relevance Filter monologues, or extra Food/XP/Bond breakdown paragraphs.
+   - BLOCK 2 (### OOC RESPONSE / GM NOTE): Print ONLY the 8 mandatory header bullets (Current Date, Current Location, Setting Anchor, Memory Lock, Wishlist, Time Clock, NIGHTLY HALT STATE, Stat Tracker).
+   - STRICTLY FORBIDDEN in visible output: NEVER print "Director's cut", "containment valve", "Emotional stakes", "Location & drift check", "Scale & physics", "Entity lock", "Bond & pacing check", or "Anatomy & buoyancy" checklists in Block 2. Keep all internal auditing silent (or wrap any private check strictly inside <scene_analysis>...</scene_analysis> tags so it is hidden from the player).
+
+3. PROSE DISCIPLINE:
+   - NO RUN-ON CHAINS: Never glue more than two clauses with ", and" in one sentence. Split ", and" splices into clean separate sentences.
+   - SENTENCE RHYTHM: Never stack three long sentences (20+ words) in a row. Follow rolling sensory lines with short, blunt declarative sentences (4–12 words).
+   - DECISIVE VERBS (MODULE 5): Never write "seems," "seeming," "appears," "appearing," "tries to," or "as if."
 `.trim();
 
 // === [SEARCH: FLASH SAVE AUDIT OVERRIDE] ===
-// Constant (const — locked allele): breaks Flash's copy-paste autopilot so Bond XP & XP actually update on save
 const FLASH_SAVE_AUDIT = `
 [MODEL TUNING — DEEPSEEK FLASH SAVE AUDIT (MANDATORY)]
 You are updating the player's end-of-day records.
 DO NOT copy-paste the old pinned [DAILY SAVE LOG] verbatim and only bump the day counter. The pinned log is YESTERDAY'S starting state and is now OUTDATED.
 
-Before outputting the updated [DAILY SAVE LOG], you MUST first write a brief 4-line [END-OF-DAY LEDGER] pulling the FINAL numbers from the MOST RECENT [SYSTEM CALCULATION] and Stat Tracker at the bottom of today's chat:
-1. XP: [Yesterday's Save Log XP] -> [Today's Final XP from last turn] (list sources earned today)
-2. Bond XP: [Yesterday's Save Log Bond XP] -> [Today's Final Bond XP from last turn] (list beats earned today)
-3. Vitals & Inventory: [Current HP, Stamina, and items gained/used today]
-4. Today's Key Events: [2-3 short bullets of what actually happened today]
+Before outputting the updated [DAILY SAVE LOG], reconcile these 4 numbers silently (or inside <scene_analysis>...</scene_analysis>) from the MOST RECENT Stat Tracker at the bottom of today's chat:
+1. XP: Yesterday's Save Log XP -> Today's Final XP
+2. Bond XP: Yesterday's Save Log Bond XP -> Today's Final Bond XP
+3. Vitals & Inventory: Current HP, Stamina, and items gained/used today
+4. Today's Key Events: 2-3 short beats of what actually happened today
 
-Then generate the updated [DAILY SAVE LOG] using ONLY the reconciled numbers and events from your ledger above. Every stat (XP, Bond XP, HP, Stamina, Location, Inventory) MUST match the final turn of today's chat.
+Then output ONLY the clean updated [DAILY SAVE LOG] Markdown code block using those reconciled numbers. Every stat (XP, Bond XP, HP, Stamina, Location, Inventory) MUST match the final turn of today's chat.
 `.trim();
 
 // === [SEARCH: BUILD FLASH TUNING PACKAGE] ===
-// Main helper called by index.ts before sending the request to DeepSeek
 export function getDeepSeekFlashTuning(
   playerInput: string,
   isMaintenanceMode = false
@@ -65,15 +69,12 @@ export function getDeepSeekFlashTuning(
   const isSaveTurn = isMaintenanceMode || isSaveOrMaintenanceInput(playerInput);
 
   if (isSaveTurn) {
-    // High reasoning strictly for math, ledger reconciliation, and save logs
     return {
       extraSystemNote: FLASH_SAVE_AUDIT,
       reasoningEffort: "high",
     };
   }
 
-  // Lighter reasoning for regular RP scenes so Flash stays natural instead of overthinking
-  // TIP: If "low" still feels too stiff during normal scenes, swap "low" to "none" right here!
   return {
     extraSystemNote: FLASH_RP_RAIL,
     reasoningEffort: "low",
