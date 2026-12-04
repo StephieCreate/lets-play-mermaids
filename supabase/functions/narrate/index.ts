@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 import {
   pruneRulesByPlayerState,
   getDynamicTurnRules,
+  resolvePruningMode,
 } from "./ruleTokenPruning.ts";
 import {
   corsHeaders,
@@ -226,7 +227,10 @@ Deno.serve(async (req: Request) => {
     const isNightlyHaltTurn = isNightlyHalt(rawPlayerInput);
     const isSaveTurn = isSaveRequest(rawPlayerInput);
     const isSummaryTurn = isSummaryRequest(rawPlayerInput);
-    const isRegisterUpdateTurn = /\bupdate\s+(?:the\s+)?(?:grotto\s+)?register\b/i.test(rawPlayerInput);
+    const isRegisterUpdateTurn =
+      /\b(?:update|create|generate|make)\b[^\n]{0,25}\b(?:grotto\s+)?regist(?:er|ry)\b/i.test(
+        rawPlayerInput,
+      );
 
     // ---- COMMAND INTERCEPTORS & STATE MACHINE ----
     // Runs after dailySaveLog & grottoRegistry load so Proceed/Sleep can read Pressure & Offspring Quotas.
@@ -367,6 +371,7 @@ Deno.serve(async (req: Request) => {
       storyState: effectiveReq.storyState,
       apexTarget: effectiveReq.apexTarget,
       triadActive,
+      aiModel: effectiveReq.aiModel || activeKey.provider,
     };
 
     // Save an untouched copy of the raw rules so Zone 2 can pull on-demand templates/rivals
@@ -377,7 +382,9 @@ Deno.serve(async (req: Request) => {
       ruleContents[slug] = pruneRulesByPlayerState(slug, content, pruningCtx);
     }
 
-    console.log(`worldLoreChars: ${ruleContents["lets-play-mermaids-world-lore"]?.length ?? 0}`);
+    console.log(
+      `pruningMode: ${resolvePruningMode(pruningCtx)} | model: ${pruningCtx.aiModel} | worldLoreChars: ${ruleContents["lets-play-mermaids-world-lore"]?.length ?? 0}`,
+    );
 
     // ZONE 2: Build the Dynamic Turn Tail (empty "" on most normal turns;
     // only populated on Save/Summary/Register, Rival arrival, or GM Q&A!)
