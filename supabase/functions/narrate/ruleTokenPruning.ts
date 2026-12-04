@@ -1,19 +1,23 @@
 /**
  * ============================================================================
  * FILE: supabase/functions/narrate/ruleTokenPruning.ts
- * PURPOSE: DeepSeek-Cache-Safe "Two-Zone" Rule Pruner.
+ * PURPOSE: Model-Aware DeepSeek-Cache-Safe Rule Pruner.
  *
- *   ZONE 1 — pruneRulesByPlayerState()  [Goes in the SYSTEM prompt]
- *     Uses ONLY day-stable Save Log / DB state (Season, Bond Level, Global Level,
- *     Offspring, Starter Pod, Active Apex). NEVER reads playerInput, AI history,
- *     HP, or Stamina. This keeps your System Prompt 100% byte-identical across
- *     turns so DeepSeek Context Caching hits at ~90% discount!
+ *   MODE 1 — "full" (Flash / Haiku / GPT-4o-mini / Local AI)
+ *     Full Two-Zone pruning to keep smaller models focused and bleed-free.
+ *     - ZONE 1: Day-frozen prefix pruning (Season, Bond, Level, Offspring, Apex).
+ *     - ZONE 2: Dynamic turn tail (Templates, Rivals, Algae, [SOMETIMES], GM Q&A).
  *
- *   ZONE 2 — getDynamicTurnRules()      [Appended to the CURRENT USER message]
- *     Uses the "Two-Way Radar" (Player Input + Last 2 AI Turns + Wishlist + 20 Rolls)
- *     to inject rare on-demand rules (Save/Summary/Register templates, off-screen
- *     rivals arriving, Graveyard Cultivars, [SOMETIMES] tags, or GM Q&A) at the
- *     very bottom of the request—so it NEVER breaks the cached prefix above it!
+ *   MODE 2 — "lite" (DeepSeek V4 Pro / Claude Sonnet / GPT-4o)
+ *     Ultra-light, maximum-cache-hit pruning focused strictly on anti-bleed
+ *     and removing one-time Game Initiation bloat:
+ *     - Strips [SECTION 4: GAME INITIATION SEQUENCE] once the game has started.
+ *     - Scrubs inactive Apex names from Core Engine & Templates (static).
+ *     - Strips off-screen Apex rivals/visitors in Zone 1 (and injects them via
+ *       Zone 2 ONLY if they actually enter the scene).
+ *     - Keeps all other Core Engine, Algae, World Lore, and Template rules
+ *       frozen in Zone 1 so Pro hits ~90% DeepSeek prefix caching with zero
+ *       Bond/Day/Template cache churn.
  * ============================================================================
  */
 
@@ -24,6 +28,8 @@ interface PruningTurnMessage {
 }
 
 import { isSummaryRequest, isSaveRequest } from "./gameMechanics.ts";
+
+export type PruningMode = "full" | "lite";
 
 // Blueprint for all the game data passed in from index.ts
 export interface PruningContext {
@@ -37,6 +43,8 @@ export interface PruningContext {
   storyState?: Record<string, unknown>;       // Database numbers (Level, Bond, Season, etc.)
   apexTarget?: string;                        // Which Apex is active (e.g., "kial", "severin")
   triadActive?: boolean;                      // Optional flag if Triad mode is enabled
+  aiModel?: string;                           // Active model key/name (auto-selects "full" vs "lite")
+  pruningMode?: PruningMode;                  // Optional explicit override ("full" | "lite")
 }
 
 // Internal snapshot of DAY-FROZEN state (used by Zone 1 so the prefix never shifts mid-day)
@@ -55,6 +63,36 @@ interface DayFrozenState {
   isTriadActive: boolean;
   isMedicCharacter: boolean;
   apexTarget: string;
+}
+
+/**
+ * Resolves whether this turn should use "full" pruning (lighter/cheaper models)
+ * or "lite" anti-bleed pruning (Pro / flagship models).
+ */
+export function resolvePruningMode(
+  ctx: Pick<PruningContext, "aiModel" | "pruningMode">,
+): PruningMode {
+  if (ctx.pruningMode === "full" || ctx.pruningMode === "lite") {
+    return ctx.pruningMode;
+  }
+
+  const model = (ctx.aiModel ?? "").trim().toLowerCase();
+  if (!model) return "full";
+
+  // Lighter/cheaper models keep the full Two-Zone pruner
+  if (/\b(flash|mini|haiku|nano|lite|local)\b/i.test(model)) {
+    return "full";
+  }
+
+  // Flagship / Pro models use Pro-Lite (anti-bleed + strip Game Initiation only)
+  if (
+    /\b(pro|sonnet|opus|reasoner|gpt-?4o|gpt-?5)\b/i.test(model) ||
+    ["deepseek", "claude", "openai"].includes(model)
+  ) {
+    return "lite";
+  }
+
+  return "full";
 }
 
 /**
@@ -117,13 +155,57 @@ function buildDayFrozenState(ctx: PruningContext): DayFrozenState {
 }
 
 // ============================================================================
+// PRO-LITE ZONE 1 PRUNER (Anti-Bleed + Game Initiation Strip Only)
+// ============================================================================
+
+function pruneRulesProLiteZone1(
+  ruleSlug: string,
+  ruleText: string,
+  frozen: DayFrozenState,
+): string {
+  // World Lore stays 100% static
+  if (ruleSlug === "lets-play-mermaids-world-lore") {
+    return ruleText;
+  }
+
+  // Core Engine: strip Game Initiation once started + scrub inactive Apex names
+  if (ruleSlug === "universal-core-engine") {
+    let pruned = ruleText;
+    if (frozen.hasStartedGame) {
+      pruned = stripMarkdownSection(pruned, "[SECTION 4: GAME INITIATION SEQUENCE]");
+    }
+    pruned = scrubInactiveApexNames(pruned, frozen.apexTarget);
+    pruned = stripPrunerTagsKeepContent(pruned);
+    return pruned.replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  // Templates: keep Modules A/B/C cached in Zone 1; only scrub inactive Apex names & Module D
+  if (ruleSlug === "universal-game-templates") {
+    let cleaned = scrubInactiveApexNames(ruleText, frozen.apexTarget);
+    cleaned = stripMarkdownSection(cleaned, "MODULE D: NARRATIVE PLOT WISHLIST TEMPLATE");
+    cleaned = stripPrunerTagsKeepContent(cleaned);
+    return cleaned.replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  // Apex Plugins: hide off-screen secondary/rival NPCs so they cannot bleed onto Primary Apex
+  if (ruleSlug.startsWith("apex-") || /\[APEX PLUGIN:/i.test(ruleText)) {
+    let pluginText = pruneApexPluginZone1(ruleText, frozen);
+    pluginText = stripPrunerTagsKeepContent(pluginText);
+    return pluginText.replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  // All other docs (Medicinal Algae, Kip, Triad Core, etc.): keep intact & cached
+  return stripPrunerTagsKeepContent(ruleText).replace(/\n{3,}/g, "\n\n").trim();
+}
+
+// ============================================================================
 // ZONE 1: DAY-FROZEN PREFIX PRUNER (Goes inside the SYSTEM Prompt)
 // ============================================================================
 
 /**
  * MAIN ZONE 1 FUNCTION: pruneRulesByPlayerState
  * Called inside index.ts for each rule document right before buildSystemPrompt().
- * Produces a 100% cache-stable prefix that stays byte-identical turn after turn!
+ * Automatically routes to Pro-Lite for Pro/flagship models and Full for Flash/mini/Haiku.
  */
 export function pruneRulesByPlayerState(
   ruleSlug: string,
@@ -132,43 +214,37 @@ export function pruneRulesByPlayerState(
 ): string {
   if (!ruleText || !ruleText.trim()) return ruleText;
 
+  // Use ONLY day-frozen state so DeepSeek caches the entire system prompt + chat history
+  const frozen = buildDayFrozenState(ctx);
+
+  // Route Pro / flagship models to ultra-light anti-bleed + Game Initiation strip
+  if (resolvePruningMode(ctx) === "lite") {
+    return pruneRulesProLiteZone1(ruleSlug, ruleText, frozen);
+  }
+
   // --------------------------------------------------------------------------
   // DOCUMENT 0: "lets-play-mermaids-world-lore" (Zone 1 — 100% STATIC)
-  // Baseline common-knowledge ocean lore every merfolk naturally knows. It must
-  // NEVER mutate between turns, so it is passed through completely unpruned and
-  // NEVER enters the Zone 2 activated tail (see getDynamicTurnRules).
   // --------------------------------------------------------------------------
   if (ruleSlug === "lets-play-mermaids-world-lore") {
     return ruleText;
   }
 
-  // Use ONLY day-frozen state so DeepSeek caches the entire system prompt + chat history
-  const frozen = buildDayFrozenState(ctx);
-
   // --------------------------------------------------------------------------
-  // DOCUMENT A: "universal-game-templates" (Zone 1)
-  // On active saves, keep ONLY the tiny static Skill-to-Modifier math table in
-  // the cached prefix. Full Save/Summary/Register templates inject via Zone 2!
+  // DOCUMENT A: "universal-game-templates" (Zone 1 — Full Mode)
   // --------------------------------------------------------------------------
   if (ruleSlug === "universal-game-templates") {
     return pruneGameTemplatesZone1(ruleText, frozen);
   }
 
   // --------------------------------------------------------------------------
-  // DOCUMENT B: "medicinal-algae-quick-reference" (Zone 1)
-  // Keeps Base Algae, Apothecary Prep, Analgesics, Anomalies, & Season-filtered
-  // Environmental Flavor frozen in the cache. Hard-prunes Endocrine (Mating Heat)
-  // and non-medic Graveyard Cultivars (Zone 2 injects them on demand if needed).
+  // DOCUMENT B: "medicinal-algae-quick-reference" (Zone 1 — Full Mode)
   // --------------------------------------------------------------------------
   if (ruleSlug === "medicinal-algae-quick-reference") {
     return pruneMedicinalAlgaeZone1(ruleText, frozen);
   }
 
   // --------------------------------------------------------------------------
-  // DOCUMENT C: Apex Plugins & Any Other Custom Rule Files (Zone 1)
-  // Keeps 100% of the Primary Apex + any constant crew listed in the Save Log's
-  // live location lines (like Ezra's crew). Strips off-screen rivals/visitors so
-  // they can NEVER bleed onto the Primary Apex (Zone 2 injects them on arrival!).
+  // DOCUMENT C: Apex Plugins & Any Other Custom Rule Files (Zone 1 — Full Mode)
   // --------------------------------------------------------------------------
   if (ruleSlug !== "universal-core-engine") {
     let pluginText = ruleText;
@@ -181,10 +257,7 @@ export function pruneRulesByPlayerState(
   }
 
   // --------------------------------------------------------------------------
-  // DOCUMENT D: "universal-core-engine" (Zone 1)
-  // Hard-prunes ONLY out-of-stage / out-of-season / anti-bleed bloat.
-  // Everyday gameplay rules (Travel, Traps, Pets, Waystations, Quests, Injury,
-  // Game Over, Pressure Gauge, Wishlist) stay FROZEN in the cache at ~10% cost!
+  // DOCUMENT D: "universal-core-engine" (Zone 1 — Full Mode)
   // --------------------------------------------------------------------------
   let pruned = ruleText;
 
@@ -231,8 +304,7 @@ export function pruneRulesByPlayerState(
     }
   }
 
-  // 3. Fertility Window & Offspring Checks (strictly Bond 18+ or active pregnancy;
-  // Offering & Pacing + Unmated Frenzy stay active in Zone 1 for Year 1 / Low Bond!)
+  // 3. Fertility Window & Offspring Checks
   if (frozen.bondLevel < 18 && !frozen.hasOffspringInSave) {
     pruned = stripMarkdownSection(
       pruned,
@@ -240,7 +312,7 @@ export function pruneRulesByPlayerState(
     );
   }
 
-  // 4. Starter Pod Rules (strip once started if player has no Starter Pod)
+  // 4. Starter Pod Rules
   if (frozen.hasStartedGame && !frozen.hasStarterPod) {
     pruned = stripMarkdownSection(pruned, "[SYSTEM_OVERRIDE: THE NOMADIC POD START");
     pruned = stripMarkdownSection(pruned, "[SYSTEM_LORE: THE SUPPRESSED SEASON");
@@ -277,7 +349,7 @@ export function pruneRulesByPlayerState(
     );
   }
 
-  // 6. Bond-Stage Gating (Day-frozen only — no location/turn toggles!)
+  // 6. Bond-Stage Gating
   if (frozen.bondLevel >= 11) {
     pruned = stripMarkdownSection(
       pruned,
@@ -311,10 +383,10 @@ export function pruneRulesByPlayerState(
     );
   }
 
-  // 7. Out-of-Season Weather Pruning (only shifts once every 28 in-game days!)
+  // 7. Out-of-Season Weather Pruning
   pruned = pruneOutOfSeasonWeather(pruned, frozen.season);
 
-  // 8. Legacy Loop (only needed at Level 19+ or if player already holds Legacy Marks)
+  // 8. Legacy Loop
   if (frozen.globalLevel < 19 && frozen.legacyMarks === 0) {
     pruned = pruned.replace(
       /-\s*\*\*The Legacy Loop:\*\*[\s\S]*?(?=\n#|\n####|$)/i,
@@ -325,7 +397,7 @@ export function pruneRulesByPlayerState(
   // 9. Scrub non-active Apex names from core engine examples
   pruned = scrubInactiveApexNames(pruned, frozen.apexTarget);
 
-  // 10. Process Day-Frozen [GATE: ...] / [ALWAYS] tags (hides [SOMETIMES] tags for Zone 2)
+  // 10. Process Day-Frozen [GATE: ...] / [ALWAYS] tags
   pruned = processStaticGatesZone1(pruned, frozen);
 
   return pruned.replace(/\n{3,}/g, "\n\n").trim();
@@ -337,16 +409,16 @@ export function pruneRulesByPlayerState(
 
 /**
  * MAIN ZONE 2 FUNCTION: getDynamicTurnRules
- * Called ONCE per turn in index.ts using the RAW (unpruned) ruleContents map.
- * Returns ONLY the on-demand blocks needed for THIS specific turn (empty "" on
- * most normal turns). Attach the returned text to the CURRENT user message
- * (never the system prompt, and never saved into chat history) so DeepSeek's
- * prefix cache stays 100% intact!
+ * - In "lite" mode (Pro/flagship): ONLY unlocks off-screen Apex rivals/visitors
+ *   when they actually enter the scene (empty "" on ~99% of turns).
+ * - In "full" mode (Flash/mini/Haiku): full Two-Way Radar (Templates, GM Q&A,
+ *   off-screen NPCs, [SOMETIMES], rare Algae, early-unlock Core rules).
  */
 export function getDynamicTurnRules(
   rawRulesBySlug: Record<string, string>,
   ctx: PruningContext,
 ): string {
+  const mode = resolvePruningMode(ctx);
   const frozen = buildDayFrozenState(ctx);
   const state = ctx.storyState ?? {};
   const wishlist = ctx.plotWishlistQueued ?? "";
@@ -368,11 +440,6 @@ export function getDynamicTurnRules(
 
   const twoWayRadar = `${cleanPlayerInput}\n${recentAiTurns}\n${(ctx.currentScene ?? "").toLowerCase()}`;
 
-  // Detect modular bookkeeping & GM Q&A commands.
-  // SINGLE SOURCE OF TRUTH: reuse gameMechanics' exact matchers against the raw
-  // player input (which includes any SERVER-directive text appended by
-  // applyCommandInterceptors) so Zone 2 fires 100% of the time gameMechanics
-  // recognizes a Summary/Save/Register turn — zero detector drift.
   const isSummaryCmd =
     isSummaryRequest(rawPlayerInput) ||
     isSummaryRequest(cleanPlayerInput) ||
@@ -381,17 +448,45 @@ export function getDynamicTurnRules(
     isSaveRequest(rawPlayerInput) ||
     isSaveRequest(cleanPlayerInput) ||
     rawPlayerInput.includes("SYSTEM DIRECTIVE FOR DAILY SAVE LOG");
-  const isUpdateRegisterCmd = /\b(update register|grotto register|update my register)\b/i.test(cleanPlayerInput) ||
+  const isUpdateRegisterCmd =
+    /\b(update register|grotto register|update my register)\b/i.test(cleanPlayerInput) ||
     rawPlayerInput.includes("GROTTO REGISTER");
-  const isSleepCmd = /\b(i go to sleep|go to sleep|i am ending the day|i fall asleep|sleep for the night|retire for the night|bed down)\b/i.test(cleanPlayerInput);
+  const isSleepCmd =
+    /\b(i go to sleep|go to sleep|i am ending the day|i fall asleep|sleep for the night|retire for the night|bed down)\b/i.test(
+      cleanPlayerInput,
+    );
   const isBookkeepingCmd = isSaveProgressCmd || isSummaryCmd || isUpdateRegisterCmd || isSleepCmd;
 
+  // --------------------------------------------------------------------------
+  // PRO-LITE ZONE 2: ONLY inject off-screen Apex rivals/visitors if triggered
+  // --------------------------------------------------------------------------
+  if (mode === "lite") {
+    if (isBookkeepingCmd) return "";
+
+    const liteSnippets: string[] = [];
+    for (const [slug, rawText] of Object.entries(rawRulesBySlug)) {
+      if (!rawText || slug === "lets-play-mermaids-world-lore") continue;
+      if (slug.startsWith("apex-") || /\[APEX PLUGIN:/i.test(rawText)) {
+        const triggeredNpcs = extractTriggeredOffscreenApexNpcsZone2(rawText, frozen, {
+          rawPlayerInput,
+          twoWayRadar,
+          wishlist,
+        });
+        if (triggeredNpcs) {
+          liteSnippets.push(stripPrunerTagsKeepContent(triggeredNpcs));
+        }
+      }
+    }
+    return wrapDynamicTurnTail(liteSnippets);
+  }
+
+  // --------------------------------------------------------------------------
+  // FULL MODE ZONE 2 (Flash / Haiku / GPT-4o-mini / Local AI)
+  // --------------------------------------------------------------------------
   const isProceedCmd = /\b(proceed|load save|load game|resume game)\b/i.test(cleanPlayerInput);
   const isDevAuditCmd = /\b(dev audit|pruner test)\b/i.test(cleanPlayerInput);
   const gameMode = (state["game_mode"] as string) ?? "ACTIVE";
 
-  // "Open Rulebook" check during WAITING COMMAND (keeps Zone 1 cached while handing
-  // the GM any pruned-out reference sections to answer player rules questions!)
   const isGmRulesQuestion =
     !isDevAuditCmd &&
     ((gameMode === "WAITING COMMAND" && !isBookkeepingCmd && !isProceedCmd) ||
@@ -401,12 +496,8 @@ export function getDynamicTurnRules(
 
   const dynamicSnippets: string[] = [];
 
-  // --------------------------------------------------------------------------
   // 1. ON-DEMAND TEMPLATES (Save Progress / Summary / Update Register)
-  // --------------------------------------------------------------------------
   const rawTemplates = rawRulesBySlug["universal-game-templates"] ?? "";
-  // NOTE: no hasStartedGame gate — a Day 1 player may request a summary before
-  // their first save, and Zone 2 is per-turn output so it never pollutes Zone 1.
   if (rawTemplates && (isSaveProgressCmd || isSummaryCmd || isUpdateRegisterCmd)) {
     const requestedTemplate = extractRequestedTemplateZone2(rawTemplates, frozen, {
       isSaveProgressCmd,
@@ -418,9 +509,7 @@ export function getDynamicTurnRules(
     }
   }
 
-  // --------------------------------------------------------------------------
-  // 2. GM OPEN RULEBOOK Q&A (Only when paused & asking the GM a rules question)
-  // --------------------------------------------------------------------------
+  // 2. GM OPEN RULEBOOK Q&A
   if (isGmRulesQuestion) {
     const qaBundle = buildGmQaMissingRulesBundle(rawRulesBySlug, frozen);
     if (qaBundle) {
@@ -429,19 +518,13 @@ export function getDynamicTurnRules(
     return wrapDynamicTurnTail(dynamicSnippets);
   }
 
-  // Skip active-scene pop-ins during strict Save/Summary/Sleep bookkeeping turns
   if (isBookkeepingCmd) {
     return wrapDynamicTurnTail(dynamicSnippets);
   }
 
-  // --------------------------------------------------------------------------
-  // 3. OFF-SCREEN APEX RIVALS & VISITING NPCS ARRIVING MID-DAY
-  // (e.g., Kial in Severin's save, Brass, or The Shiver on a 20 roll / mention)
-  // --------------------------------------------------------------------------
+  // 3. OFF-SCREEN APEX RIVALS & VISITING NPCS + [SOMETIMES] TAGS
   for (const [slug, rawText] of Object.entries(rawRulesBySlug)) {
     if (!rawText) continue;
-
-    // Static core lore is fully frozen in Zone 1 — never activated dynamically.
     if (slug === "lets-play-mermaids-world-lore") continue;
 
     if (slug.startsWith("apex-") || /\[APEX PLUGIN:/i.test(rawText)) {
@@ -455,19 +538,15 @@ export function getDynamicTurnRules(
       }
     }
 
-    // Also inject any [SOMETIMES: ...] or keyword [GATE: ...] sections triggered this turn!
     const triggeredSometimes = extractTriggeredSometimesSectionsZone2(rawText, frozen, twoWayRadar);
     if (triggeredSometimes) {
       dynamicSnippets.push(triggeredSometimes);
     }
   }
 
-  // --------------------------------------------------------------------------
-  // 4. RARE PRUNED MEDICAL SECTIONS ON DEMAND (Graveyard Cultivars / Endocrine)
-  // --------------------------------------------------------------------------
+  // 4. RARE PRUNED MEDICAL SECTIONS ON DEMAND
   const rawAlgae = rawRulesBySlug["medicinal-algae-quick-reference"] ?? "";
   if (rawAlgae && frozen.hasStartedGame) {
-    // If Graveyard Cultivars were hidden in Zone 1 (non-medic), unlock on severe trauma/gardening
     if (
       !frozen.isMedicCharacter &&
       /\b(moderate injury|severe injury|infection|infected|rot|necrosis|necrotic|gangrene|concussion|head trauma|fracture|broken|puncture|venom|toxin|cultivate|cultivation|transplant|garden|nursery|holdfast|spore|wineglass|acetabularia|dead man's fingers|codium|oarweed|finger kelp|laminaria|bladderwrack|fucus|red feather|false coral|asparagopsis)\b/i.test(
@@ -478,7 +557,6 @@ export function getDynamicTurnRules(
       if (cultivars) dynamicSnippets.push(cultivars);
     }
 
-    // If Endocrine & Cognitive Support was hidden in Zone 1 (Bond < 15), unlock if explicitly active
     if (
       frozen.bondLevel < 15 &&
       /\b(frenzy|mating season|three-day|3-day|hormone|pheromone|heat|brain fog|sedative|gorgonian|cave kelp|ecklonia|sargassum|mangrove|sanctuary steep)\b/i.test(
@@ -493,9 +571,7 @@ export function getDynamicTurnRules(
     }
   }
 
-  // --------------------------------------------------------------------------
-  // 5. RARE EARLY-UNLOCK CORE RULES (Only if explicitly invoked before Bond threshold)
-  // --------------------------------------------------------------------------
+  // 5. RARE EARLY-UNLOCK CORE RULES
   const rawCore = rawRulesBySlug["universal-core-engine"] ?? "";
   if (rawCore) {
     if (
@@ -522,10 +598,6 @@ export function getDynamicTurnRules(
   return wrapDynamicTurnTail(dynamicSnippets);
 }
 
-/**
- * Wraps Zone 2 on-demand snippets cleanly so the AI recognizes them as active
- * turn rules without ever polluting the cached system prefix.
- */
 function wrapDynamicTurnTail(snippets: string[]): string {
   const cleaned = snippets.map((s) => s.trim()).filter(Boolean);
   if (cleaned.length === 0) return "";
@@ -537,11 +609,6 @@ function wrapDynamicTurnTail(snippets: string[]): string {
 // DOCUMENT-SPECIFIC ZONE 1 & ZONE 2 HELPERS
 // ============================================================================
 
-/**
- * ZONE 1 FOR "universal-game-templates":
- * - During active gameplay: keeps ONLY the tiny static Skill-to-Modifier math table.
- * - During Character Creation (before first Save): keeps cleaned Module B & C.
- */
 function pruneGameTemplatesZone1(text: string, frozen: DayFrozenState): string {
   let cleaned = cleanTemplateConditionals(text, frozen);
 
@@ -556,10 +623,6 @@ function pruneGameTemplatesZone1(text: string, frozen: DayFrozenState): string {
   return skillTableMatch ? skillTableMatch[0].trim() : "";
 }
 
-/**
- * ZONE 2 FOR "universal-game-templates":
- * Extracts ONLY the exact template the player asked for (Save, Summary, or Register).
- */
 function extractRequestedTemplateZone2(
   text: string,
   frozen: DayFrozenState,
@@ -601,10 +664,6 @@ function extractRequestedTemplateZone2(
   return "";
 }
 
-/**
- * Removes inactive conditional lines (Offspring, Triad, Starter Pod, Module D)
- * from universal-game-templates so both Zone 1 and Zone 2 stay bleed-free.
- */
 function cleanTemplateConditionals(text: string, frozen: DayFrozenState): string {
   let cleaned = scrubInactiveApexNames(text, frozen.apexTarget);
 
@@ -632,12 +691,6 @@ function cleanTemplateConditionals(text: string, frozen: DayFrozenState): string
   return cleaned;
 }
 
-/**
- * ZONE 1 FOR "medicinal-algae-quick-reference":
- * Stays 100% frozen all day so Base Algae, Apothecary Prep, and Analgesics
- * are cached cheaply. Hard-prunes Endocrine (until Bond 15+) and Graveyard
- * Cultivars (for non-Medics) without letting ## swallow ### Endocrine!
- */
 function pruneMedicinalAlgaeZone1(text: string, frozen: DayFrozenState): string {
   if (!frozen.hasStartedGame) {
     return "";
@@ -645,7 +698,6 @@ function pruneMedicinalAlgaeZone1(text: string, frozen: DayFrozenState): string 
 
   let medicalPart = text;
 
-  // Hard anti-bleed lock: hide Endocrine / Mating Heat brew until Bond 15+
   if (frozen.bondLevel < 15) {
     medicalPart = stripMarkdownSection(
       medicalPart,
@@ -653,8 +705,6 @@ function pruneMedicinalAlgaeZone1(text: string, frozen: DayFrozenState): string 
     );
   }
 
-  // Hide rare Graveyard Cultivars in Zone 1 unless player is a Medic/Healer
-  // (Uses boundary-safe strip so ### Endocrine right below it is NEVER swallowed!)
   if (!frozen.isMedicCharacter) {
     medicalPart = stripGraveyardCultivarsOnly(medicalPart);
   }
@@ -678,19 +728,12 @@ function extractGraveyardCultivarsOnly(text: string): string {
 // APEX PLUGIN ZONE 1 (DAY-FROZEN) & ZONE 2 (DYNAMIC ARRIVAL) HELPERS
 // ============================================================================
 
-/**
- * Splits an Apex Plugin safely at major [BRACKETED] headers so mismatched
- * "#" vs "####" headings NEVER accidentally cut Bond Leveling or Heart Events.
- */
 function splitApexPluginBlocks(text: string): string[] {
   const blockSplitRegex =
     /(?=(?:^|\n)#{0,4}[ \t]*(?:\[(?:APEX PLUGIN|NPC PROFILE|SYSTEM_OVERRIDES?|SYSTEM_MODULE|SYSTEM_MECHANIC|SYSTEM_TABLE|SYSTEM_LORE|SYSTEM_EVENT|BEHAVIORAL_CONSTRAINT)|THE 20 BOND LEVELS))/i;
   return text.split(blockSplitRegex);
 }
 
-/**
- * Auto-detects the active Primary Apex's name from "# [APEX PLUGIN: NAME (...)]".
- */
 function detectPrimaryApexName(text: string, apexTarget: string): string {
   const headerApexMatch = text.match(/\[APEX PLUGIN:\s*([A-Za-z]+)/i);
   return (
@@ -700,10 +743,6 @@ function detectPrimaryApexName(text: string, apexTarget: string): string {
   ).toLowerCase();
 }
 
-/**
- * Checks if a secondary NPC is already listed as present in the Save Log's
- * live location lines (keeps Ezra's constant crew frozen in Zone 1!).
- */
 function isNpcPresentInSaveLog(
   npcName: string,
   subtitle: string,
@@ -739,12 +778,6 @@ function isNpcPresentInSaveLog(
   return false;
 }
 
-/**
- * ZONE 1 FOR APEX PLUGINS (Day-Frozen):
- * Keeps 100% of the Primary Apex + any constant NPCs listed in the Save Log's live
- * presence lines. Prunes off-screen rivals/visitors to 0 words so ZERO appearance
- * bleed can happen AND the system prefix stays 100% frozen for DeepSeek caching!
- */
 function pruneApexPluginZone1(text: string, frozen: DayFrozenState): string {
   const primaryApexName = detectPrimaryApexName(text, frozen.apexTarget);
   const activeSavePool = extractActiveNpcStateLines(frozen.saveLog).toLowerCase();
@@ -809,12 +842,6 @@ function pruneApexPluginZone1(text: string, frozen: DayFrozenState): string {
   return finalBlocks.join("").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/**
- * ZONE 2 FOR APEX PLUGINS (Dynamic Turn Tail):
- * Checks if any secondary/rival NPC who was pruned out of Zone 1 just entered
- * the scene (via Two-Way Radar, Wishlist, 20 Roll, or Level 19 Heart Event).
- * Returns ONLY their Profile + Voice Directive + Vocab bullet for THIS turn!
- */
 function extractTriggeredOffscreenApexNpcsZone2(
   rawText: string,
   frozen: DayFrozenState,
@@ -883,7 +910,6 @@ function extractTriggeredOffscreenApexNpcsZone2(
   for (const block of blocks) {
     const firstLine = block.trimStart().split("\n")[0] ?? "";
 
-    // Check [NPC PROFILE]
     const npcProfileMatch = firstLine.match(
       /\[NPC PROFILE:\s*([^\](:\-]+?)(?:\s*(?:\(([^)]+)\)|[-–—:]\s*([^\]]+)))?\s*\]/i,
     );
@@ -893,8 +919,6 @@ function extractTriggeredOffscreenApexNpcsZone2(
 
       if (primaryApexName && npcName === primaryApexName) continue;
       if (block.trim().length < 250 && !/visual|appearance|scar|hair|tail/i.test(block)) continue;
-
-      // Skip if already present in Zone 1!
       if (isNpcPresentInSaveLog(npcName, subtitle, activeSavePool)) continue;
 
       const isRivalBlock =
@@ -907,7 +931,6 @@ function extractTriggeredOffscreenApexNpcsZone2(
       continue;
     }
 
-    // Check [VOICE DIRECTIVE]
     const voiceMatch = firstLine.match(
       /\[SYSTEM_MODULE:\s*([A-Za-z]+)(?:['’]s)?\s+(?:CONDENSED\s+)?VOICE DIRECTIVE/i,
     );
@@ -927,7 +950,6 @@ function extractTriggeredOffscreenApexNpcsZone2(
     }
   }
 
-  // Also grab their Vocabulary Bank bullets if they just unlocked!
   if (unlockedNames.size > 0) {
     for (const block of blocks) {
       if (!/\[SYSTEM_MODULE:\s*NPC VOCABULARY/i.test(block)) continue;
@@ -949,15 +971,9 @@ function extractTriggeredOffscreenApexNpcsZone2(
 }
 
 // ============================================================================
-// GM Q&A OPEN-RULEBOOK HELPER (Zone 2 Only — Keeps Zone 1 Cached!)
+// GM Q&A OPEN-RULEBOOK HELPER (Full Mode Zone 2 Only)
 // ============================================================================
 
-/**
- * When the player asks the GM a rules question during WAITING COMMAND, gathers
- * the major pruned-out sections (Reproduction, Mating Heat, Weather, Cultivars,
- * Endocrine) and places them in Zone 2 so the GM can answer accurately without
- * breaking the cached Zone 1 prefix!
- */
 function buildGmQaMissingRulesBundle(
   rawRulesBySlug: Record<string, string>,
   frozen: DayFrozenState,
@@ -978,7 +994,6 @@ function buildGmQaMissingRulesBundle(
       );
       if (fertility) missing.push(fertility);
     }
-    // Include full 4-season weather reference so the GM can answer Winter/Summer/Fall questions
     const allSeasons = [
       { key: "spring", header: "\\[SPRING:\\s*THE BLOOM\\]" },
       { key: "summer", header: "\\[SUMMER:\\s*THE SURFACE GALES\\]" },
@@ -1013,25 +1028,25 @@ function buildGmQaMissingRulesBundle(
 }
 
 // ============================================================================
-// SMART MARKDOWN TAG SCANNER (Split into Zone 1 Static + Zone 2 Dynamic)
+// SMART MARKDOWN TAG SCANNER (Full Mode + Pro-Lite Tag Cleaner)
 // ============================================================================
 
 /**
- * ZONE 1 TAG SCANNER (Day-Frozen Only):
- * - [ALWAYS] -> Kept in Zone 1 (tag stripped).
- * - [GATE: BOND>=X / LEVEL>=X / SPRING|SUMMER|FALL|WINTER / OFFSPRING] -> Evaluated
- *   using day-frozen state.
- * - [SOMETIMES] / [SOMETIMES: ...] -> Stripped from Zone 1 (handled by Zone 2 so
- *   keyword flips NEVER break DeepSeek's prefix cache!).
- * - Plain-English "- **The Trigger:** Bond Level X+ / Global Level X+" -> Enforced.
+ * Strips internal pruner tags ([ALWAYS], [SOMETIMES], [GATE: ...]) in Pro-Lite
+ * mode while keeping 100% of the rule text intact.
  */
+function stripPrunerTagsKeepContent(text: string): string {
+  return text
+    .replace(/<!--\s*\[\/?GATE(?::[^\]]*)?\]\s*-->/gi, "")
+    .replace(/[ \t]*\[\s*(?:ALWAYS|SOMETIMES(?::\s*[^\]]+)?|GATE:\s*[^\]]+)\s*\]/gi, "");
+}
+
 function processStaticGatesZone1(text: string, frozen: DayFrozenState): string {
   const gateRegex = /<!--\s*\[GATE:\s*([^\]]+)\]\s*-->([\s\S]*?)<!--\s*\[\/GATE\]\s*-->/gi;
   let result = text.replace(
     gateRegex,
     (_fullMatch, conditionRaw: string, innerContent: string) => {
       const evalResult = evaluateStaticGateCondition(conditionRaw, frozen);
-      // If it's a keyword gate (null) or unmet static gate (false), hide from Zone 1
       return evalResult === true ? innerContent : "";
     },
   );
@@ -1046,7 +1061,6 @@ function processStaticGatesZone1(text: string, frozen: DayFrozenState): string {
         return `\n${cleanHeading}${bodyText}`;
       }
 
-      // [SOMETIMES] sections belong in Zone 2 so they never invalidate the Zone 1 cache
       if (/\[\s*SOMETIMES(?::\s*[^\]]+)?\s*\]/i.test(headingLine)) {
         return "\n";
       }
@@ -1059,7 +1073,6 @@ function processStaticGatesZone1(text: string, frozen: DayFrozenState): string {
         return `\n${cleanHeading}${bodyText}`;
       }
 
-      // Plain-English "- **The Trigger:** Bond Level X+ / Global Level X+"
       const triggerLineMatch = bodyText.match(
         /-\s*\*\*(?:The\s+)?Trigger[^*]*\*\*([^\n]+)/i,
       );
@@ -1086,11 +1099,6 @@ function processStaticGatesZone1(text: string, frozen: DayFrozenState): string {
   return result;
 }
 
-/**
- * ZONE 2 TAG SCANNER (Dynamic Turn Tail):
- * Finds any [SOMETIMES: word1, word2], [SOMETIMES], or keyword-based [GATE: word]
- * sections in raw Markdown that match the Two-Way Radar on THIS turn.
- */
 function extractTriggeredSometimesSectionsZone2(
   rawText: string,
   frozen: DayFrozenState,
@@ -1099,7 +1107,6 @@ function extractTriggeredSometimesSectionsZone2(
   const radarAndSave = `${twoWayRadar}\n${frozen.saveLog}`.toLowerCase();
   const matches: string[] = [];
 
-  // Check keyword HTML comment gates (ones that evaluateStaticGateCondition skipped)
   const gateRegex = /<!--\s*\[GATE:\s*([^\]]+)\]\s*-->([\s\S]*?)<!--\s*\[\/GATE\]\s*-->/gi;
   let gateMatch: RegExpExecArray | null;
   while ((gateMatch = gateRegex.exec(rawText)) !== null) {
@@ -1111,7 +1118,6 @@ function extractTriggeredSometimesSectionsZone2(
     }
   }
 
-  // Check [SOMETIMES: ...] and keyword [GATE: ...] headings
   const headingSectionRegex = /(?:^|\n)(#{1,4}\s+[^\n]+)([\s\S]*?)(?=\n#{1,4}\s+|$)/g;
   let secMatch: RegExpExecArray | null;
   while ((secMatch = headingSectionRegex.exec(rawText)) !== null) {
@@ -1145,10 +1151,6 @@ function extractTriggeredSometimesSectionsZone2(
   return matches.join("\n\n");
 }
 
-/**
- * Evaluates ONLY day-frozen static gate conditions.
- * Returns true/false for stat/season gates, or null if it's a dynamic keyword gate.
- */
 function evaluateStaticGateCondition(
   conditionRaw: string,
   frozen: DayFrozenState,
@@ -1167,7 +1169,7 @@ function evaluateStaticGateCondition(
 
   if (cond === "OFFSPRING") return frozen.hasOffspringInSave;
 
-  return null; // Not a static gate -> treat as dynamic keyword gate for Zone 2
+  return null;
 }
 
 // ============================================================================
