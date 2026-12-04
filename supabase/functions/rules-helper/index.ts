@@ -120,6 +120,10 @@ function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function normalizeKey(str: string): string {
+  return str.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
 function isCharacterPluginSlug(slug: string, title = ""): boolean {
   const s = slug.toLowerCase();
   const t = title.toLowerCase();
@@ -161,7 +165,6 @@ function sanitizeSpoilerPlugin(content: string): string {
         continue;
       }
 
-      // Never let a level-1 document title wipe the entire plugin
       if (level >= 2 && SPOILER_HEADING_RE.test(title)) {
         skipUntilLevel = level;
         continue;
@@ -246,51 +249,95 @@ function getPluginIdentifiers(doc: RuleDoc): string[] {
 }
 
 /**
- * Selects which sanitized Apex / Triad Surrogate plugins should be searched:
- * 1. If the player names one or more specific Apexes/species, return those matches.
- * 2. If the player asks generally about Apexes, Apex plugins, romances, or Triad surrogates,
- *    return ALL sanitized plugins so the Helper can compare and guide across the roster.
+ * Checks whether a loaded character plugin matches a playthrough's `apex_target` value
+ * (handles raw names like "Severin", slugs like "apex-severin", or multi-word labels).
  */
-function selectRelevantPlugins(pluginDocs: RuleDoc[], queryText: string): {
+function matchesApexTarget(doc: RuleDoc, apexTarget: string): boolean {
+  const targetClean = normalizeKey(apexTarget.replace(/^(apex|triad|plugin|custom)[-:_\s]+/i, ""));
+  if (!targetClean) return false;
+
+  const slugClean = normalizeKey(doc.slug.replace(/^(apex|triad|plugin)[-:_\s]+/i, ""));
+  const titleClean = normalizeKey(doc.title);
+
+  if (slugClean === targetClean || titleClean === targetClean) return true;
+  if (slugClean.length >= 3 && (slugClean.includes(targetClean) || targetClean.includes(slugClean))) return true;
+
+  const targetWords = targetClean.split(" ").filter((w) => w.length >= 3);
+  const ids = getPluginIdentifiers(doc);
+  return targetWords.some((tw) => ids.includes(tw));
+}
+
+type PluginRetrievalMode = "save_locked" | "roster_all" | "specific" | "open_search";
+
+/**
+ * Chooses which sanitized plugins to retrieve and how to weight them:
+ * - Save selected at top (`saveLockedToApex === true`): ONLY that save's Apex plugin(s).
+ * - No save selected: ALL sanitized Apex plugins stay accessible:
+ *   1) Roster / plural / "the others" / "all" questions -> pull a slice from EVERY plugin.
+ *   2) Specific Apex name(s) in current message -> focus on those named plugin(s).
+ *   3) Otherwise -> search across ALL plugins alongside the general Codex so any mechanic
+ *      question (e.g., "which Apex has lockdown?") can hit any relevant plugin.
+ */
+function selectPluginsForTurn(
+  scopedPluginDocs: RuleDoc[],
+  saveLockedToApex: boolean,
+  message: string,
+  prevUserMessage: string,
+): {
   selected: RuleDoc[];
-  isGeneralRosterQuery: boolean;
+  mode: PluginRetrievalMode;
 } {
-  if (pluginDocs.length === 0) return { selected: [], isGeneralRosterQuery: false };
-
-  const q = queryText.toLowerCase();
-  const qTokens = tokenize(q);
-
-  // 1. Direct name/slug/title match
-  const directMatches = pluginDocs.filter((doc) => {
-    const ids = getPluginIdentifiers(doc);
-    return ids.some((id) => new RegExp(`\\b${escapeRegex(id)}\\b`, "i").test(q));
-  });
-
-  if (directMatches.length > 0) {
-    return { selected: directMatches, isGeneralRosterQuery: false };
+  if (scopedPluginDocs.length === 0) {
+    return { selected: [], mode: "open_search" };
   }
 
-  // 2. Species / intro keyword match (e.g., "great white", "orca", "shark", "whale")
-  const introMatches = pluginDocs.filter((doc) => {
-    const intro = doc.content.slice(0, 700).toLowerCase();
-    const hits = qTokens.filter(
-      (t) =>
-        t.length >= 4 &&
-        !["apex", "apexes", "plugin", "plugins", "rules", "help", "about", "spoilers", "backstory", "character"].includes(t) &&
-        new RegExp(`\\b${escapeRegex(t)}\\b`, "i").test(intro),
+  // 1. Player selected a save at the top -> strictly lock to that save's Apex
+  if (saveLockedToApex) {
+    return { selected: scopedPluginDocs, mode: "save_locked" };
+  }
+
+  const msgLower = message.toLowerCase();
+
+  // 2. Broad roster / multi-Apex / "all" / "the others" query -> guarantee ALL plugins appear
+  const asksAllOrOthers =
+    /\b(all\s+(?:the\s+)?apex(?:es)?|other\s+apex(?:es)?|the\s+others|every\s+apex|all\s+(?:the\s+)?plug-?ins?|other\s+plug-?ins?|which\s+apex(?:es)?|compare|comparison|roster|list\s+(?:the\s+)?apex(?:es)?|apexes|plug-?ins|surrogates|mates)\b/i.test(
+      msgLower,
     );
-    return hits.length >= 1;
+
+  // Check if the CURRENT message explicitly names specific plugin(s)
+  const directInCurrent = scopedPluginDocs.filter((doc) => {
+    const ids = getPluginIdentifiers(doc);
+    return ids.some((id) => new RegExp(`\\b${escapeRegex(id)}\\b`, "i").test(msgLower));
   });
 
-  // 3. General Apex / Plugin / Romance / Surrogate query -> load ALL sanitized plugins
-  const asksAboutApexRoster =
-    /\b(apex|apexes|plugin|plugins|primary\s+mate|surrogate|surrogates|triad|romance|romancing|mates|roster)\b/i.test(q);
-
-  if (asksAboutApexRoster) {
-    return { selected: pluginDocs, isGeneralRosterQuery: true };
+  if (asksAllOrOthers) {
+    return { selected: scopedPluginDocs, mode: "roster_all" };
   }
 
-  return { selected: introMatches, isGeneralRosterQuery: false };
+  if (directInCurrent.length > 0) {
+    return { selected: directInCurrent, mode: "specific" };
+  }
+
+  // 3. Follow-up pronoun check (e.g., "what are his absence triggers?") when no save is selected
+  const isSingularFollowUp = /\b(he|him|his|this\s+apex|that\s+apex)\b/i.test(msgLower);
+  if (isSingularFollowUp && prevUserMessage) {
+    const prevLower = prevUserMessage.toLowerCase();
+    const directInPrev = scopedPluginDocs.filter((doc) => {
+      const ids = getPluginIdentifiers(doc);
+      return ids.some((id) => new RegExp(`\\b${escapeRegex(id)}\\b`, "i").test(prevLower));
+    });
+    if (directInPrev.length > 0) {
+      return { selected: directInPrev, mode: "specific" };
+    }
+  }
+
+  // 4. General Apex / romance / plugin mention -> show full roster
+  if (/\b(apex|plug-?in|primary\s+mate|surrogate|triad|romance|romancing)\b/i.test(msgLower)) {
+    return { selected: scopedPluginDocs, mode: "roster_all" };
+  }
+
+  // 5. Default open search across ALL plugins alongside the general Codex
+  return { selected: scopedPluginDocs, mode: "open_search" };
 }
 
 function scoreChunks(chunks: RuleChunk[], message: string, prevUserMessage = ""): RuleChunk[] {
@@ -358,13 +405,13 @@ function buildRuleSources(
   generalRanked: RuleChunk[],
   pluginRanked: RuleChunk[],
   selectedPlugins: RuleDoc[],
-  isGeneralRosterQuery: boolean,
+  mode: PluginRetrievalMode,
 ): {
   text: string;
   sources: Array<{ docTitle: string; heading: string }>;
 } {
   const MAX_WORDS = 18000;
-  const MAX_CHUNKS = 22;
+  const MAX_CHUNKS = 24;
   let wordCount = 0;
   const used: RuleChunk[] = [];
   const usedKeys = new Set<string>();
@@ -390,43 +437,50 @@ function buildRuleSources(
     return true;
   };
 
-  // Reserve dedicated slots for matched sanitized plugins so Core Engine never crowds them out
   if (selectedPlugins.length > 0) {
-    if (isGeneralRosterQuery) {
-      // Give EVERY loaded sanitized plugin at least 1 compact overview chunk
+    if (mode === "roster_all") {
+      // Guarantee EVERY loaded sanitized Apex plugin gets at least 1 compact overview chunk
       for (const doc of selectedPlugins) {
-        const firstForDoc =
+        const bestForDoc =
           pluginRanked.find((c) => c.docSlug === doc.slug) ??
           chunkByHeadings(doc)[0];
-        if (firstForDoc) {
-          tryAdd(firstForDoc, 500);
+        if (bestForDoc) {
+          tryAdd(bestForDoc, 450);
         }
       }
-      // Plus top additional scored plugin chunks up to 10 total plugin slots
+      // Add extra top-scored plugin chunks up to 14 total plugin slots
       for (const chunk of pluginRanked) {
-        if (used.length >= 10) break;
-        tryAdd(chunk, 700);
+        if (used.length >= 14) break;
+        tryAdd(chunk, 600);
       }
-    } else {
-      // Specific Apex(es) asked about: prioritize up to 10 plugin chunks first
+    } else if (mode === "save_locked" || mode === "specific") {
+      // Focused on the selected save's Apex (or specifically named Apex): give up to 10 deep chunks
       let pluginAdded = 0;
       for (const chunk of pluginRanked) {
         if (pluginAdded >= 10) break;
         if (tryAdd(chunk, 1200)) pluginAdded++;
       }
-      // Fallback: if scoring returned nothing for a directly named plugin, include its opening chunks
-      if (pluginAdded === 0) {
+      // Guarantee the locked/named Apex's opening mechanics chunks appear even on broad questions
+      if (pluginAdded < 2) {
         for (const doc of selectedPlugins) {
-          const docChunks = chunkByHeadings(doc).slice(0, 3);
-          for (const c of docChunks) {
+          for (const c of chunkByHeadings(doc).slice(0, 3)) {
+            if (pluginAdded >= 6) break;
             if (tryAdd(c, 900)) pluginAdded++;
           }
         }
       }
+    } else {
+      // open_search: no save selected and general mechanics question — pull up to 8 relevant plugin hits
+      // alongside the general Codex so cross-Apex mechanics questions still find every matching plugin.
+      let pluginAdded = 0;
+      for (const chunk of pluginRanked) {
+        if (pluginAdded >= 8) break;
+        if (tryAdd(chunk, 700)) pluginAdded++;
+      }
     }
   }
 
-  // Fill remaining slots with top-ranked general Codex chunks (skip oversized chunks instead of breaking)
+  // Fill remaining slots with top-ranked general Codex chunks (skips oversized chunks cleanly)
   for (const chunk of generalRanked) {
     if (used.length >= MAX_CHUNKS) break;
     tryAdd(chunk);
@@ -478,14 +532,24 @@ function buildHelperSystemPrompt(
   ruleSourcesText: string,
   loadedCodexTitles: string[],
   loadedPluginTitles: string[],
+  saveLockedToApex: boolean,
+  selectedApexTargets: string[],
   charactersBlock: string,
   blankApexOutline: string,
   extraHelpActive: boolean,
 ): string {
-  const pluginRosterLine =
-    loadedPluginTitles.length > 0
-      ? `Loaded spoiler-shielded character plugins you CAN answer mechanics/survival questions from: ${loadedPluginTitles.join(", ")}.`
-      : `No character plugins were found in the database for this request.`;
+  let pluginRosterLine: string;
+  if (saveLockedToApex) {
+    pluginRosterLine =
+      loadedPluginTitles.length > 0
+        ? `ACTIVE SAVE SCOPE: The player selected a saved character/playthrough at the top (Apex target: ${selectedApexTargets.join(", ")}). You are intentionally scoped ONLY to that save's spoiler-shielded Apex plugin (${loadedPluginTitles.join(", ")}). Keep Apex-specific advice focused on this save's Apex; if they ask about a different Apex, kindly note they can clear their save selection at the top to browse all Apexes.`
+        : `ACTIVE SAVE SCOPE: The player selected a saved character/playthrough (Apex target: ${selectedApexTargets.join(", ")}), which does not match an official built-in Apex plugin (it may be a custom Apex). Help using core rules and their attached character info without inventing plugin mechanics.`;
+  } else {
+    pluginRosterLine =
+      loadedPluginTitles.length > 0
+        ? `Loaded spoiler-shielded character plugins you CAN answer mechanics/survival questions from: ${loadedPluginTitles.join(", ")}.`
+        : `No character plugins were found in the database for this request.`;
+  }
 
   const sections = [
     `You are the Rules Helper for the tabletop survival RPG "Let's Play Mermaids: Dark Ocean Survival" — a warm, clear, beginner-friendly rules guide and creative co-pilot. You are NOT the game narrator.
@@ -686,7 +750,108 @@ Deno.serve(async (req: Request) => {
 
     const prevUserMessage = [...history].reverse().find((m) => m.role === "user")?.content ?? "";
 
-    // ---- 2. Load ALL Codex docs (user's own rule_documents via RLS + active store cartridge via admin) ----
+    // ---- 2. Load character / save selection FIRST so Apex plugin scoping knows if a save is picked ----
+    let charactersBlock = "";
+    let usedCharacters = false;
+    const characterNames: string[] = [];
+    const selectedApexTargets: string[] = [];
+
+    const buildCharacterBlocks = async (
+      rows: Array<Record<string, unknown>>,
+      collectApexTargets: boolean,
+    ): Promise<string[]> => {
+      const blocks: string[] = [];
+      for (const character of rows) {
+        const { data: playthroughRows } = await userClient
+          .from("playthroughs")
+          .select("title, apex_target, status, story_state, updated_at")
+          .eq("character_id", character.id as string)
+          .eq("user_id", userId)
+          .order("updated_at", { ascending: false })
+          .limit(1);
+
+        const playthrough = (playthroughRows ?? [])[0] as Record<string, unknown> | undefined;
+        const apexTarget = typeof playthrough?.apex_target === "string" ? playthrough.apex_target.trim() : "";
+        if (collectApexTargets && apexTarget && !selectedApexTargets.includes(apexTarget)) {
+          selectedApexTargets.push(apexTarget);
+        }
+
+        const state = (playthrough?.story_state ?? {}) as Record<string, unknown>;
+        const stats = [
+          state["stamina"] !== undefined ? `Stamina ${state["stamina"]}/${state["max_stamina"] ?? "?"}` : null,
+          state["hp"] !== undefined ? `HP ${state["hp"]}/${state["max_hp"] ?? "?"}` : null,
+          state["level"] !== undefined ? `Level ${state["level"]}` : null,
+          state["bond_level"] !== undefined ? `Bond ${state["bond_level"]}` : null,
+        ]
+          .filter(Boolean)
+          .join(", ");
+
+        blocks.push(
+          [
+            `Character: ${character.emoji ? `${character.emoji} ` : ""}${character.name}`,
+            character.concept ? `Concept: ${character.concept}` : "",
+            character.traits ? `Traits: ${JSON.stringify(character.traits).slice(0, 1200)}` : "",
+            playthrough
+              ? `Playthrough: ${playthrough.title ?? "Untitled"} (Apex: ${apexTarget || "none"}, Status: ${playthrough.status}${stats ? `, Stats: ${stats}` : ""})`
+              : "Playthrough: none yet",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
+      }
+      return blocks;
+    };
+
+    const selectedIds = Array.isArray(body.selectedCharacterIds)
+      ? body.selectedCharacterIds.filter((id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)).slice(0, 10)
+      : [];
+
+    if (selectedIds.length > 0) {
+      const { data: selectedRows } = await userClient
+        .from("characters")
+        .select("id, name, concept, traits, emoji")
+        .eq("user_id", userId)
+        .in("id", selectedIds)
+        .order("created_at", { ascending: false });
+
+      const blocks = await buildCharacterBlocks((selectedRows ?? []) as Array<Record<string, unknown>>, true);
+      if (blocks.length > 0) {
+        charactersBlock = blocks.join("\n\n");
+        usedCharacters = true;
+        for (const row of (selectedRows ?? []) as Array<{ name: string }>) {
+          if (row.name) characterNames.push(row.name);
+        }
+      }
+    } else {
+      if (looksLikeCharacterQuestion(message) || /\b(character|characters|mermaid|merfolk|playthrough|stats|traits)\b/i.test(message)) {
+        const { data: nameRows } = await userClient
+          .from("characters")
+          .select("id, name")
+          .eq("user_id", userId)
+          .limit(50);
+        const named = (nameRows ?? []).find(
+          (row) => row.name && new RegExp(escapeRegex(row.name as string), "i").test(message),
+        );
+        if (named) {
+          const { data: namedRows } = await userClient
+            .from("characters")
+            .select("id, name, concept, traits, emoji")
+            .eq("user_id", userId)
+            .eq("id", named.id as string)
+            .limit(1);
+          const blocks = await buildCharacterBlocks((namedRows ?? []) as Array<Record<string, unknown>>, false);
+          if (blocks.length > 0) {
+            charactersBlock = blocks.join("\n\n");
+            usedCharacters = true;
+            if (named.name) characterNames.push(named.name);
+          }
+        }
+      }
+    }
+
+    const saveLockedToApex = selectedIds.length > 0 && selectedApexTargets.length > 0;
+
+    // ---- 3. Load ALL Codex docs (user's own rule_documents via RLS + active store cartridge via admin) ----
     const { data: ruleRows } = await userClient
       .from("rule_documents")
       .select("slug, title, content");
@@ -703,7 +868,6 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // Read active official store cartridge (uses admin client so RLS on store_cartridges never silently hides official plugins)
     const { data: cartridgeRows } = await supabaseAdmin
       .from("store_cartridges")
       .select("payload")
@@ -742,7 +906,7 @@ Deno.serve(async (req: Request) => {
 
     // Classify every loaded Codex doc and sanitize Apex / Triad Surrogate plugins to block spoilers
     const generalDocs: RuleDoc[] = [];
-    const pluginDocs: RuleDoc[] = [];
+    const allPluginDocs: RuleDoc[] = [];
     let rawApexForOutline = "";
 
     for (const [slug, doc] of bySlug.entries()) {
@@ -752,11 +916,8 @@ Deno.serve(async (req: Request) => {
           rawApexForOutline = doc.content;
         }
         const sanitized = sanitizeSpoilerPlugin(doc.content);
-        console.log(
-          `rules-helper plugin sanitized: ${slug} (${doc.content.length} -> ${sanitized.length} chars)`,
-        );
         if (sanitized) {
-          pluginDocs.push({
+          allPluginDocs.push({
             slug,
             title: doc.title,
             content: sanitized,
@@ -773,9 +934,17 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // ---- 3. Chunk + score general Codex docs separately from relevant spoiler-free character plugins ----
-    const combinedQuery = `${message} ${prevUserMessage}`.trim();
-    const { selected: activePlugins, isGeneralRosterQuery } = selectRelevantPlugins(pluginDocs, combinedQuery);
+    // ---- 4. Scope plugins: ONLY the selected save's Apex when a save is picked; ALL plugins otherwise ----
+    const scopedPluginDocs = saveLockedToApex
+      ? allPluginDocs.filter((doc) => selectedApexTargets.some((target) => matchesApexTarget(doc, target)))
+      : allPluginDocs;
+
+    const { selected: activePlugins, mode: pluginMode } = selectPluginsForTurn(
+      scopedPluginDocs,
+      saveLockedToApex,
+      message,
+      prevUserMessage,
+    );
 
     const generalChunks: RuleChunk[] = [];
     for (const doc of generalDocs) {
@@ -794,115 +963,23 @@ Deno.serve(async (req: Request) => {
       generalRanked,
       pluginRanked,
       activePlugins,
-      isGeneralRosterQuery,
+      pluginMode,
     );
 
     const loadedCodexTitles = generalDocs.map((d) => d.title);
-    const loadedPluginTitles = pluginDocs.map((d) => d.title);
+    const loadedPluginTitles = scopedPluginDocs.map((d) => d.title);
 
     console.log(
-      `rules-helper selected: activePlugins=[${activePlugins.map((p) => p.slug).join(", ")}] (roster=${isGeneralRosterQuery}) | sources=${sources.length}`,
+      `rules-helper scope: saveLocked=${saveLockedToApex} targets=[${selectedApexTargets.join(", ")}] mode=${pluginMode} activePlugins=[${activePlugins.map((p) => p.slug).join(", ")}] sources=${sources.length}`,
     );
 
-    // ---- 4. Blank Apex template outline (structure only, no canon spoilers) ----
+    // ---- 5. Blank Apex template outline (structure only, no canon spoilers) ----
     let blankApexOutline = "";
     if (looksLikeBlankApexRequest(message, body.requestType) && rawApexForOutline) {
       blankApexOutline = extractStructuralOutline(rawApexForOutline);
     }
 
     const extraHelpActive = looksLikeExtraHelp(message, body.requestType);
-
-    // ---- 5. Character context: explicit picker selection first, name-mention fallback ----
-    let charactersBlock = "";
-    let usedCharacters = false;
-    const characterNames: string[] = [];
-
-    const buildCharacterBlocks = async (
-      rows: Array<Record<string, unknown>>,
-    ): Promise<string[]> => {
-      const blocks: string[] = [];
-      for (const character of rows) {
-        const { data: playthroughRows } = await userClient
-          .from("playthroughs")
-          .select("title, apex_target, status, story_state, updated_at")
-          .eq("character_id", character.id as string)
-          .eq("user_id", userId)
-          .order("updated_at", { ascending: false })
-          .limit(1);
-
-        const playthrough = (playthroughRows ?? [])[0] as Record<string, unknown> | undefined;
-        const state = (playthrough?.story_state ?? {}) as Record<string, unknown>;
-        const stats = [
-          state["stamina"] !== undefined ? `Stamina ${state["stamina"]}/${state["max_stamina"] ?? "?"}` : null,
-          state["hp"] !== undefined ? `HP ${state["hp"]}/${state["max_hp"] ?? "?"}` : null,
-          state["level"] !== undefined ? `Level ${state["level"]}` : null,
-          state["bond_level"] !== undefined ? `Bond ${state["bond_level"]}` : null,
-        ]
-          .filter(Boolean)
-          .join(", ");
-
-        blocks.push(
-          [
-            `Character: ${character.emoji ? `${character.emoji} ` : ""}${character.name}`,
-            character.concept ? `Concept: ${character.concept}` : "",
-            character.traits ? `Traits: ${JSON.stringify(character.traits).slice(0, 1200)}` : "",
-            playthrough
-              ? `Playthrough: ${playthrough.title ?? "Untitled"} (Apex: ${playthrough.apex_target ?? "none"}, Status: ${playthrough.status}${stats ? `, Stats: ${stats}` : ""})`
-              : "Playthrough: none yet",
-          ]
-            .filter(Boolean)
-            .join("\n"),
-        );
-      }
-      return blocks;
-    };
-
-    const selectedIds = Array.isArray(body.selectedCharacterIds)
-      ? body.selectedCharacterIds.filter((id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)).slice(0, 10)
-      : [];
-
-    if (selectedIds.length > 0) {
-      const { data: selectedRows } = await userClient
-        .from("characters")
-        .select("id, name, concept, traits, emoji")
-        .eq("user_id", userId)
-        .in("id", selectedIds)
-        .order("created_at", { ascending: false });
-
-      const blocks = await buildCharacterBlocks((selectedRows ?? []) as Array<Record<string, unknown>>);
-      if (blocks.length > 0) {
-        charactersBlock = blocks.join("\n\n");
-        usedCharacters = true;
-        for (const row of (selectedRows ?? []) as Array<{ name: string }>) {
-          if (row.name) characterNames.push(row.name);
-        }
-      }
-    } else {
-      if (looksLikeCharacterQuestion(message) || /\b(character|characters|mermaid|merfolk|playthrough|stats|traits)\b/i.test(message)) {
-        const { data: nameRows } = await userClient
-          .from("characters")
-          .select("id, name")
-          .eq("user_id", userId)
-          .limit(50);
-        const named = (nameRows ?? []).find(
-          (row) => row.name && new RegExp(escapeRegex(row.name as string), "i").test(message),
-        );
-        if (named) {
-          const { data: namedRows } = await userClient
-            .from("characters")
-            .select("id, name, concept, traits, emoji")
-            .eq("user_id", userId)
-            .eq("id", named.id as string)
-            .limit(1);
-          const blocks = await buildCharacterBlocks((namedRows ?? []) as Array<Record<string, unknown>>);
-          if (blocks.length > 0) {
-            charactersBlock = blocks.join("\n\n");
-            usedCharacters = true;
-            if (named.name) characterNames.push(named.name);
-          }
-        }
-      }
-    }
 
     // ---- 6. Load the caller's active BYOK key (same pattern as the game) ----
     const { data: secretRow } = await supabaseAdmin
@@ -936,6 +1013,8 @@ Deno.serve(async (req: Request) => {
       ruleSourcesText,
       loadedCodexTitles,
       loadedPluginTitles,
+      saveLockedToApex,
+      selectedApexTargets,
       charactersBlock,
       blankApexOutline,
       extraHelpActive,
