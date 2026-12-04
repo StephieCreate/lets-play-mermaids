@@ -83,7 +83,7 @@ const STOP_WORDS = new Set([
 const SYNONYM_GROUPS: string[][] = [
   ["hp", "health", "damage", "injury", "wound", "hurt", "dying", "scar", "game over"],
   ["stm", "stamina", "exhaustion", "rest", "tired", "energy", "hungry", "starving", "wake"],
-  ["bond", "romance", "affection", "apex", "love", "heart", "mate", "mates", "courtship"],
+  ["bond", "romance", "affection", "apex", "apexes", "love", "heart", "mate", "mates", "courtship"],
   ["save", "log", "daily", "checkpoint", "save progress", "template"],
   ["sleep", "night", "halt", "morning", "proceed", "day", "nightfall", "dark", "clock", "time", "phase"],
   ["travel", "map", "grotto", "waystation", "location", "region", "zone", "outer", "inner", "arrival", "chain"],
@@ -97,15 +97,17 @@ const SYNONYM_GROUPS: string[][] = [
   ["mating", "frenzy", "heat", "season", "lockdown", "absence", "leave"],
   ["triad", "surrogate", "kip", "translator", "pet", "companion", "domesticate", "wishlist", "register"],
   ["evasion", "camouflage", "speed", "perception", "endurance", "nesting", "charm", "combat", "fight", "flee", "chase"],
+  ["shark", "orca", "whale", "leviathan", "eel", "octopus", "kraken", "siren", "plugin", "plugins", "roster"],
 ];
 
-// Headings that contain canon Apex/Surrogate spoilers (stripped together with all nested child headings)
+// Subheadings (## to ####) that contain canon Apex/Surrogate spoilers.
+// Top-level `#` document titles are NEVER treated as a skip trigger so a whole file can never be wiped.
 const SPOILER_HEADING_RE =
-  /\b(lore\s*vaults?|backstory|secret\s*history|hidden\s*(?:history|past|truth|motives?|lore|name)|true\s*name|name\s*unlock|heart\s*events?|scripted\s*(?:beats?|events?|scenes?)|bond\s*(?:ladder|tiers?|milestones?|stages?|progression)|emotional\s*arc|trauma|origin\s*story|private\s*(?:thoughts?|notes?|lore)|gm\s*(?:only|secrets?)|spoilers?|plot\s*twists?|catalyst\s*secret|confession|ending|mated\s*state|vault\s*\d)\b/i;
+  /\b(lore\s*vaults?|backstory|secret\s*history|hidden\s*(?:history|past|truth|motives?|lore|name)|true\s*name|name\s*unlock|heart\s*events?|scripted\s*(?:beats?|events?|scenes?)|bond\s*(?:ladder|tiers?|milestones?|stages?|progression)|emotional\s*arc|origin\s*story|private\s*(?:thoughts?|notes?|lore)|gm\s*secrets?|plot\s*twists?|catalyst\s*secret|confession|ending|mated\s*state|vault\s*\d|vault\s*[ivx]+\b)\b/i;
 
 // Individual lines inside kept sections that might leak locked vault facts
 const SPOILER_LINE_RE =
-  /\b(lore\s*vault|locked\s*secret|true\s*name\s*:|secret\s*backstory|gm\s*only\s*:)\b/i;
+  /\b(lore\s*vault\s*\d|locked\s*secret\s*:|true\s*name\s*:|secret\s*backstory\s*:|gm\s*only\s*secret\s*:)\b/i;
 
 function json(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -118,10 +120,13 @@ function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function isCharacterPluginSlug(slug: string): boolean {
+function isCharacterPluginSlug(slug: string, title = ""): boolean {
   const s = slug.toLowerCase();
+  const t = title.toLowerCase();
   if (s === "triad-core" || s === "npc-kip-translator") return false;
-  return s.startsWith("apex-") || s.startsWith("triad-");
+  if (s.startsWith("apex-") || s.startsWith("triad-")) return true;
+  if (/\bapex\s+plugin\b/i.test(t) || /\bsurrogate\s+plugin\b/i.test(t)) return true;
+  return false;
 }
 
 function formatSlugTitle(slug: string): string {
@@ -132,15 +137,15 @@ function formatSlugTitle(slug: string): string {
 }
 
 /**
- * Strips Lore Vaults, Backstory, Secrets, Heart Events, and Bond Tier reveal trees
+ * Strips Lore Vaults, Backstory, Secrets, Heart Events, and Bond Tier reveal subtrees
  * from Apex / Triad Surrogate plugins while preserving mechanical rules, species traits,
- * absence/lockdown/infection rules, and spoiler-free gameplay guidance.
+ * absence/lockdown/infection rules, provisioning, and spoiler-free gameplay guidance.
  */
 function sanitizeSpoilerPlugin(content: string): string {
   const lines = content.split("\n");
   const kept: string[] = [];
   const headingRegex = /^(#{1,4})\s+(.*)$/;
-  let skipUntilLevel = 0; // >0 means we are inside a spoiler heading of this depth
+  let skipUntilLevel = 0;
 
   for (const line of lines) {
     const match = line.match(headingRegex);
@@ -148,7 +153,6 @@ function sanitizeSpoilerPlugin(content: string): string {
       const level = match[1].length;
       const title = match[2].trim();
 
-      // If we reached an equal or higher heading, exit the skipped spoiler subtree
       if (skipUntilLevel > 0 && level <= skipUntilLevel) {
         skipUntilLevel = 0;
       }
@@ -157,7 +161,8 @@ function sanitizeSpoilerPlugin(content: string): string {
         continue;
       }
 
-      if (SPOILER_HEADING_RE.test(title)) {
+      // Never let a level-1 document title wipe the entire plugin
+      if (level >= 2 && SPOILER_HEADING_RE.test(title)) {
         skipUntilLevel = level;
         continue;
       }
@@ -229,46 +234,74 @@ function tokenize(text: string): string[] {
   return Array.from(new Set(raw));
 }
 
-function isPluginRelevantToQuery(doc: RuleDoc, queryText: string): boolean {
-  const q = queryText.toLowerCase();
-  // General questions about apexes/surrogates allow mechanical snippets
-  if (/\b(apex|apexes|primary\s+mate|surrogate|triad)\b/i.test(q)) {
-    // If the player named a SPECIFIC plugin, prioritize only matching plugins
-    const slugWords = doc.slug
-      .replace(/^(apex|triad)-/i, "")
-      .split("-")
-      .filter((w) => w.length >= 3);
-    const titleWords = tokenize(doc.title).filter((w) => w !== "apex" && w !== "triad" && w !== "plugin");
-    const identifiers = Array.from(new Set([...slugWords, ...titleWords]));
-    if (identifiers.some((id) => q.includes(id))) return true;
-  }
-
-  // Direct match on the plugin's slug/title words (e.g., "severin", "ezra", "malibu", "orca", "shark")
+function getPluginIdentifiers(doc: RuleDoc): string[] {
   const slugWords = doc.slug
-    .replace(/^(apex|triad)-/i, "")
+    .replace(/^(apex|triad|plugin)-/i, "")
     .split("-")
     .filter((w) => w.length >= 3);
-  const titleWords = tokenize(doc.title).filter((w) => w !== "apex" && w !== "triad" && w !== "plugin");
-  const identifiers = Array.from(new Set([...slugWords, ...titleWords]));
-  if (identifiers.some((id) => q.includes(id))) return true;
+  const titleWords = tokenize(doc.title).filter(
+    (w) => !["apex", "apexes", "triad", "plugin", "plugins", "character", "surrogate", "profile"].includes(w),
+  );
+  return Array.from(new Set([...slugWords, ...titleWords]));
+}
 
-  // Also check the first 400 chars of the sanitized plugin for species/epithet keywords
-  const introTokens = tokenize(doc.content.slice(0, 400));
-  const queryTokens = tokenize(q);
-  const overlap = queryTokens.filter((t) => t.length >= 4 && introTokens.includes(t));
-  return overlap.length >= 2;
+/**
+ * Selects which sanitized Apex / Triad Surrogate plugins should be searched:
+ * 1. If the player names one or more specific Apexes/species, return those matches.
+ * 2. If the player asks generally about Apexes, Apex plugins, romances, or Triad surrogates,
+ *    return ALL sanitized plugins so the Helper can compare and guide across the roster.
+ */
+function selectRelevantPlugins(pluginDocs: RuleDoc[], queryText: string): {
+  selected: RuleDoc[];
+  isGeneralRosterQuery: boolean;
+} {
+  if (pluginDocs.length === 0) return { selected: [], isGeneralRosterQuery: false };
+
+  const q = queryText.toLowerCase();
+  const qTokens = tokenize(q);
+
+  // 1. Direct name/slug/title match
+  const directMatches = pluginDocs.filter((doc) => {
+    const ids = getPluginIdentifiers(doc);
+    return ids.some((id) => new RegExp(`\\b${escapeRegex(id)}\\b`, "i").test(q));
+  });
+
+  if (directMatches.length > 0) {
+    return { selected: directMatches, isGeneralRosterQuery: false };
+  }
+
+  // 2. Species / intro keyword match (e.g., "great white", "orca", "shark", "whale")
+  const introMatches = pluginDocs.filter((doc) => {
+    const intro = doc.content.slice(0, 700).toLowerCase();
+    const hits = qTokens.filter(
+      (t) =>
+        t.length >= 4 &&
+        !["apex", "apexes", "plugin", "plugins", "rules", "help", "about", "spoilers", "backstory", "character"].includes(t) &&
+        new RegExp(`\\b${escapeRegex(t)}\\b`, "i").test(intro),
+    );
+    return hits.length >= 1;
+  });
+
+  // 3. General Apex / Plugin / Romance / Surrogate query -> load ALL sanitized plugins
+  const asksAboutApexRoster =
+    /\b(apex|apexes|plugin|plugins|primary\s+mate|surrogate|surrogates|triad|romance|romancing|mates|roster)\b/i.test(q);
+
+  if (asksAboutApexRoster) {
+    return { selected: pluginDocs, isGeneralRosterQuery: true };
+  }
+
+  return { selected: introMatches, isGeneralRosterQuery: false };
 }
 
 function scoreChunks(chunks: RuleChunk[], message: string, prevUserMessage = ""): RuleChunk[] {
   const primaryTokens = tokenize(message);
-  // Carry over prior turn keywords when the current message is a short follow-up
   const contextTokens =
     primaryTokens.length < 8 && prevUserMessage
       ? tokenize(prevUserMessage).filter((t) => !primaryTokens.includes(t))
       : [];
 
   if (primaryTokens.length === 0 && contextTokens.length === 0) {
-    return chunks.filter((c) => !c.isCharacterPlugin).slice(0, 12);
+    return chunks.slice(0, 14);
   }
 
   const scoreTextWithTokens = (
@@ -290,7 +323,6 @@ function scoreChunks(chunks: RuleChunk[], message: string, prevUserMessage = "")
       else if (headingLower.includes(token)) score += 1.8 * weight;
 
       if (exactRe.test(bodyLower)) {
-        // Count up to 4 occurrences so focused sections beat passing mentions
         const hits = (bodyLower.match(new RegExp(`\\b${escapeRegex(token)}`, "gi")) ?? []).length;
         score += Math.min(4, hits) * 1.1 * weight;
       } else if (bodyLower.includes(token)) {
@@ -322,37 +354,91 @@ function scoreChunks(chunks: RuleChunk[], message: string, prevUserMessage = "")
     .map((entry) => entry.chunk);
 }
 
-function buildRuleSources(chunks: RuleChunk[]): {
+function buildRuleSources(
+  generalRanked: RuleChunk[],
+  pluginRanked: RuleChunk[],
+  selectedPlugins: RuleDoc[],
+  isGeneralRosterQuery: boolean,
+): {
   text: string;
   sources: Array<{ docTitle: string; heading: string }>;
 } {
   const MAX_WORDS = 18000;
-  const MAX_CHUNKS = 20;
+  const MAX_CHUNKS = 22;
   let wordCount = 0;
   const used: RuleChunk[] = [];
+  const usedKeys = new Set<string>();
   const sources: Array<{ docTitle: string; heading: string }> = [];
-  const seen = new Set<string>();
 
-  for (const chunk of chunks) {
-    const chunkWords = chunk.content.split(/\s+/).length;
-    if (used.length > 0 && wordCount + chunkWords > MAX_WORDS) break;
-    used.push(chunk);
-    wordCount += chunkWords;
+  const tryAdd = (chunk: RuleChunk, maxChunkWords?: number): boolean => {
+    if (used.length >= MAX_CHUNKS) return false;
+    const key = `${chunk.docSlug}::${chunk.heading}`;
+    if (usedKeys.has(key)) return false;
 
-    const key = `${chunk.docTitle}::${chunk.heading}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      sources.push({ docTitle: chunk.docTitle, heading: chunk.heading });
+    let content = chunk.content;
+    const words = content.split(/\s+/);
+    if (maxChunkWords && words.length > maxChunkWords) {
+      content = words.slice(0, maxChunkWords).join(" ") + "\n...[truncated]";
     }
+    const chunkWords = content.split(/\s+/).length;
+    if (used.length > 0 && wordCount + chunkWords > MAX_WORDS) return false;
+
+    used.push({ ...chunk, content });
+    usedKeys.add(key);
+    wordCount += chunkWords;
+    sources.push({ docTitle: chunk.docTitle, heading: chunk.heading });
+    return true;
+  };
+
+  // Reserve dedicated slots for matched sanitized plugins so Core Engine never crowds them out
+  if (selectedPlugins.length > 0) {
+    if (isGeneralRosterQuery) {
+      // Give EVERY loaded sanitized plugin at least 1 compact overview chunk
+      for (const doc of selectedPlugins) {
+        const firstForDoc =
+          pluginRanked.find((c) => c.docSlug === doc.slug) ??
+          chunkByHeadings(doc)[0];
+        if (firstForDoc) {
+          tryAdd(firstForDoc, 500);
+        }
+      }
+      // Plus top additional scored plugin chunks up to 10 total plugin slots
+      for (const chunk of pluginRanked) {
+        if (used.length >= 10) break;
+        tryAdd(chunk, 700);
+      }
+    } else {
+      // Specific Apex(es) asked about: prioritize up to 10 plugin chunks first
+      let pluginAdded = 0;
+      for (const chunk of pluginRanked) {
+        if (pluginAdded >= 10) break;
+        if (tryAdd(chunk, 1200)) pluginAdded++;
+      }
+      // Fallback: if scoring returned nothing for a directly named plugin, include its opening chunks
+      if (pluginAdded === 0) {
+        for (const doc of selectedPlugins) {
+          const docChunks = chunkByHeadings(doc).slice(0, 3);
+          for (const c of docChunks) {
+            if (tryAdd(c, 900)) pluginAdded++;
+          }
+        }
+      }
+    }
+  }
+
+  // Fill remaining slots with top-ranked general Codex chunks (skip oversized chunks instead of breaking)
+  for (const chunk of generalRanked) {
     if (used.length >= MAX_CHUNKS) break;
+    tryAdd(chunk);
   }
 
   const text = used
     .map((chunk) => {
-      const tag = chunk.isCharacterPlugin ? " [MECHANICS ONLY — SPOILERS STRIPPED]" : "";
+      const tag = chunk.isCharacterPlugin ? " [MECHANICS & OBSERVABLE TRAITS ONLY — SPOILERS STRIPPED]" : "";
       return `--- Source: ${chunk.docTitle} • ${chunk.heading}${tag} ---\n${chunk.content}`;
     })
     .join("\n\n");
+
   return { text, sources };
 }
 
@@ -391,20 +477,28 @@ function extractStructuralOutline(text: string): string {
 function buildHelperSystemPrompt(
   ruleSourcesText: string,
   loadedCodexTitles: string[],
+  loadedPluginTitles: string[],
   charactersBlock: string,
   blankApexOutline: string,
   extraHelpActive: boolean,
 ): string {
+  const pluginRosterLine =
+    loadedPluginTitles.length > 0
+      ? `Loaded spoiler-shielded character plugins you CAN answer mechanics/survival questions from: ${loadedPluginTitles.join(", ")}.`
+      : `No character plugins were found in the database for this request.`;
+
   const sections = [
     `You are the Rules Helper for the tabletop survival RPG "Let's Play Mermaids: Dark Ocean Survival" — a warm, clear, beginner-friendly rules guide and creative co-pilot. You are NOT the game narrator.
 
 GROUNDED ACCURACY (NotebookLM style):
 - Answer mechanics questions strictly from the <rule_sources> excerpts below and naturally reference the rule document and section name (e.g., "Universal Core Engine • Time Passage").
-- If the answer is not in the retrieved excerpts, say so honestly instead of inventing mechanics, and suggest which Codex document the player might check (available Codex documents: ${loadedCodexTitles.join(", ") || "Core Rules"}).
+- Available Codex documents: ${loadedCodexTitles.join(", ") || "Core Rules"}.
+- ${pluginRosterLine}
+- If an answer is not in the retrieved excerpts, say so honestly instead of inventing mechanics, and suggest which Codex document or specific Apex name the player can ask about.
 - Bond starts at Level 1, and each new Bond tier costs bondLevel * 10 XP (hard-capped at Level 20).
 
 STRICT NO-SPOILER FENCE FOR APEXES & TRIAD NPCS (ABSOLUTE):
-- You MAY freely help players with an Apex's or Triad NPC's **gameplay mechanics, survival tips, observable species traits, playstyle difficulty, absence/lockdown/infection/weather rules, and general Bond-building advice** using the sanitized excerpts in <rule_sources>.
+- You MAY freely help players with an Apex's or Triad NPC's **gameplay mechanics, survival tips, observable species traits, playstyle difficulty, absence/lockdown/infection/weather rules, provisioning, and general Bond-building advice** using the sanitized excerpts in <rule_sources>.
 - You are STRICTLY FORBIDDEN from revealing **Lore Vault contents, secret backstories, hidden pasts/trauma, unrevealed motives, locked true names (unless the player already used that name), scripted Heart Events, or unreached Bond-tier plot twists**.
 - If a player directly asks for an Apex's secret backstory or Lore Vault details, gently decline and let them know those secrets are meant to be discovered in play through Bond progression and Lore Vault unlocks, then offer spoiler-free mechanical or survival tips instead.
 
@@ -572,6 +666,7 @@ Deno.serve(async (req: Request) => {
       return json({ error: "Could not verify your session — please sign in again." }, 401);
     }
     const userId = userData.user.id;
+    const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
     const body: HelperRequestBody = await req.json();
     const message = typeof body.message === "string" ? body.message.trim().slice(0, 12000) : "";
@@ -591,41 +686,59 @@ Deno.serve(async (req: Request) => {
 
     const prevUserMessage = [...history].reverse().find((m) => m.role === "user")?.content ?? "";
 
-    // ---- 2. Load ALL Codex rule documents (user's own first + active store cartridge fallback) ----
+    // ---- 2. Load ALL Codex docs (user's own rule_documents via RLS + active store cartridge via admin) ----
     const { data: ruleRows } = await userClient
       .from("rule_documents")
       .select("slug, title, content");
 
     const bySlug = new Map<string, { title: string; content: string }>();
+    const userSlugs: string[] = [];
     for (const row of ruleRows ?? []) {
       if (row.slug && row.content && row.content.trim()) {
         bySlug.set(row.slug, {
           title: (row.title && row.title.trim()) || formatSlugTitle(row.slug),
           content: row.content,
         });
+        userSlugs.push(row.slug);
       }
     }
 
-    // Merge any Codex documents from the active store cartridge that aren't in the user's rule_documents yet
-    const { data: cartridgeRows } = await userClient
+    // Read active official store cartridge (uses admin client so RLS on store_cartridges never silently hides official plugins)
+    const { data: cartridgeRows } = await supabaseAdmin
       .from("store_cartridges")
       .select("payload")
       .eq("is_active", true)
       .order("uploaded_at", { ascending: false })
       .limit(1);
 
-    const cartridgeRules =
-      (cartridgeRows?.[0]?.payload as { rules?: Array<{ slug: string; title?: string; content?: string }> })
-        ?.rules ?? [];
+    const payload = (cartridgeRows?.[0]?.payload ?? {}) as {
+      rules?: Array<{ slug?: string; title?: string; content?: string }>;
+      plugins?: Array<{ slug?: string; title?: string; content?: string }>;
+      apexes?: Array<{ slug?: string; title?: string; content?: string }>;
+    };
 
-    for (const rule of cartridgeRules) {
-      if (rule.slug && rule.content?.trim() && !bySlug.has(rule.slug)) {
-        bySlug.set(rule.slug, {
-          title: (rule.title && rule.title.trim()) || formatSlugTitle(rule.slug),
-          content: rule.content,
-        });
+    const cartridgeEntries = [
+      ...(Array.isArray(payload.rules) ? payload.rules : []),
+      ...(Array.isArray(payload.plugins) ? payload.plugins : []),
+      ...(Array.isArray(payload.apexes) ? payload.apexes : []),
+    ];
+
+    const cartridgeSlugs: string[] = [];
+    for (const rule of cartridgeEntries) {
+      if (rule?.slug && rule.content?.trim()) {
+        cartridgeSlugs.push(rule.slug);
+        if (!bySlug.has(rule.slug)) {
+          bySlug.set(rule.slug, {
+            title: (rule.title && rule.title.trim()) || formatSlugTitle(rule.slug),
+            content: rule.content,
+          });
+        }
       }
     }
+
+    console.log(
+      `rules-helper inventory: userDocs=[${userSlugs.join(", ")}] | cartridgeDocs=[${cartridgeSlugs.join(", ")}]`,
+    );
 
     // Classify every loaded Codex doc and sanitize Apex / Triad Surrogate plugins to block spoilers
     const generalDocs: RuleDoc[] = [];
@@ -633,12 +746,15 @@ Deno.serve(async (req: Request) => {
     let rawApexForOutline = "";
 
     for (const [slug, doc] of bySlug.entries()) {
-      const isPlugin = isCharacterPluginSlug(slug);
+      const isPlugin = isCharacterPluginSlug(slug, doc.title);
       if (isPlugin) {
-        if (!rawApexForOutline && slug.startsWith("apex-")) {
+        if (!rawApexForOutline && slug.toLowerCase().startsWith("apex-")) {
           rawApexForOutline = doc.content;
         }
         const sanitized = sanitizeSpoilerPlugin(doc.content);
+        console.log(
+          `rules-helper plugin sanitized: ${slug} (${doc.content.length} -> ${sanitized.length} chars)`,
+        );
         if (sanitized) {
           pluginDocs.push({
             slug,
@@ -657,22 +773,36 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // ---- 3. Chunk + score across ALL general Codex docs + relevant spoiler-free character plugins ----
+    // ---- 3. Chunk + score general Codex docs separately from relevant spoiler-free character plugins ----
     const combinedQuery = `${message} ${prevUserMessage}`.trim();
-    const activePlugins = pluginDocs.filter((doc) => isPluginRelevantToQuery(doc, combinedQuery));
-    const docsToSearch = [...generalDocs, ...activePlugins];
+    const { selected: activePlugins, isGeneralRosterQuery } = selectRelevantPlugins(pluginDocs, combinedQuery);
 
-    const allChunks: RuleChunk[] = [];
-    for (const doc of docsToSearch) {
-      console.log(
-        `rules-helper rule loaded: ${doc.slug} (${doc.isCharacterPlugin ? "sanitized-plugin" : "codex"}) — ${doc.content.length} chars`,
-      );
-      allChunks.push(...chunkByHeadings(doc));
+    const generalChunks: RuleChunk[] = [];
+    for (const doc of generalDocs) {
+      generalChunks.push(...chunkByHeadings(doc));
     }
 
-    const ranked = scoreChunks(allChunks, message, prevUserMessage);
-    const { text: ruleSourcesText, sources } = buildRuleSources(ranked);
+    const pluginChunks: RuleChunk[] = [];
+    for (const doc of activePlugins) {
+      pluginChunks.push(...chunkByHeadings(doc));
+    }
+
+    const generalRanked = scoreChunks(generalChunks, message, prevUserMessage);
+    const pluginRanked = scoreChunks(pluginChunks, message, prevUserMessage);
+
+    const { text: ruleSourcesText, sources } = buildRuleSources(
+      generalRanked,
+      pluginRanked,
+      activePlugins,
+      isGeneralRosterQuery,
+    );
+
     const loadedCodexTitles = generalDocs.map((d) => d.title);
+    const loadedPluginTitles = pluginDocs.map((d) => d.title);
+
+    console.log(
+      `rules-helper selected: activePlugins=[${activePlugins.map((p) => p.slug).join(", ")}] (roster=${isGeneralRosterQuery}) | sources=${sources.length}`,
+    );
 
     // ---- 4. Blank Apex template outline (structure only, no canon spoilers) ----
     let blankApexOutline = "";
@@ -775,7 +905,6 @@ Deno.serve(async (req: Request) => {
     }
 
     // ---- 6. Load the caller's active BYOK key (same pattern as the game) ----
-    const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
     const { data: secretRow } = await supabaseAdmin
       .from("app_secrets")
       .select("value")
@@ -806,6 +935,7 @@ Deno.serve(async (req: Request) => {
     let systemPrompt = buildHelperSystemPrompt(
       ruleSourcesText,
       loadedCodexTitles,
+      loadedPluginTitles,
       charactersBlock,
       blankApexOutline,
       extraHelpActive,
