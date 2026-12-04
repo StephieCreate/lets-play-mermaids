@@ -298,23 +298,6 @@ Deno.serve(async (req: Request) => {
       activeExtras = extraRows as { title: string; content: string; category: string }[];
     }
 
-    // ---- 4. THE HARD-STATE PRESENCE CHECK ----
-    const filesInitialized = body.storyState["files_initialized"] === true;
-    const hasSaveLog = dailySaveLog && dailySaveLog.trim().length > 0;
-    const hasRegister = grottoRegistry && grottoRegistry.trim().length > 0;
-    const hasSummary = narrativeSummaries && narrativeSummaries.length > 0;
-    const isActivelySaving = isSaveTurn || isSummaryTurn;
-
-    // Only hard-fail if the game has officially saved, suddenly loses its files, AND the player isn't actively trying to generate them right now.
-    if (filesInitialized && !isActivelySaving && (!hasSaveLog || !hasRegister || !hasSummary)) {
-      return new Response(
-        JSON.stringify({
-          error: "⛔ SYSTEM HALT: Critical State Missing! The engine requires the Daily Save Log, Grotto Register, and Narrative Summary to run. One or more of these files are missing."
-        }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
     // ---- 5. Determine which summaries to include in the prompt ----
     // The current season is always included. Older seasons are included only
     // when the player's raw input or current scene references that specific season/year.
