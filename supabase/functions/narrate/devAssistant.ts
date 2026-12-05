@@ -5,6 +5,9 @@ import { corsHeaders } from "./types.ts";
 // Dev Mode is completely separate from the RPG pipeline: no playthrough lookup,
 // no command interceptors, no rule token pruning, no aquatic-anatomy scrubbing.
 
+// Cleanly beats Supabase Free-plan's 150s wall-clock kill (546) on heavy multi-file audits
+const DEV_AI_TIMEOUT_MS = 135_000;
+
 export interface DevAssistantMessage {
   role: "user" | "assistant";
   content: string;
@@ -73,14 +76,58 @@ function buildAttachedFilesContext(files: DevAttachedFile[] | undefined): string
   return `\n\n---- ATTACHED PROJECT FILES (${files.length}) ----\n${blocks.join("\n\n")}`;
 }
 
-function json(body: unknown, status: number): Response {
+function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
 }
 
-// Raw provider chat with NO RPG wrappers and NO anti-drift sandwich.
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  callerSignal?: AbortSignal,
+  timeoutMs = DEV_AI_TIMEOUT_MS,
+): Promise<{ response: Response | null; timedOut: boolean; networkError: string | null }> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    return { response, timedOut: false, networkError: null };
+  } catch (err) {
+    if (callerSignal?.aborted && !timedOut) {
+      throw err;
+    }
+    if (timedOut) {
+      return { response: null, timedOut: true, networkError: null };
+    }
+    return {
+      response: null,
+      timedOut: false,
+      networkError: err instanceof Error ? err.message : "The AI provider request failed.",
+    };
+  } finally {
+    clearTimeout(timeoutId);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  }
+}
+
+// Raw provider chat with NO RPG wrappers, NO pruning, and NO anti-drift sandwich.
 async function rawDevChat(
   provider: string,
   apiKey: string,
@@ -89,9 +136,10 @@ async function rawDevChat(
   conversationMessages: DevAssistantMessage[],
   requestedModel?: string,
   signal?: AbortSignal,
-): Promise<{ text: string; error: string | null }> {
+): Promise<{ text: string; error: string | null; status?: number }> {
   const lookupKey = requestedModel || provider;
   const model = PROVIDER_MODELS[lookupKey] ?? "gpt-4o";
+  const timeoutSecs = Math.round(DEV_AI_TIMEOUT_MS / 1000);
 
   try {
     if (provider === "gemini") {
@@ -100,19 +148,32 @@ async function rawDevChat(
         role: m.role === "assistant" ? "model" : "user",
         parts: [{ text: m.content }],
       }));
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: systemPrompt }] },
-          contents,
-          generationConfig: { temperature: 0.7, maxOutputTokens: 16192 },
-        }),
+      const { response, timedOut, networkError } = await fetchWithTimeout(
+        endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: systemPrompt }] },
+            contents,
+            generationConfig: { temperature: 0.7, maxOutputTokens: 16192 },
+          }),
+        },
         signal,
-      });
+      );
+      if (timedOut) {
+        return { text: "", error: `Gemini timed out after ${timeoutSecs}s (status 504).`, status: 504 };
+      }
+      if (networkError || !response) {
+        return { text: "", error: `Gemini connection failed (status 502): ${networkError ?? "No response"}`, status: 502 };
+      }
       if (!response.ok) {
         const errText = await response.text();
-        return { text: "", error: `Gemini API returned status ${response.status}: ${errText.slice(0, 200)}` };
+        return {
+          text: "",
+          error: `Gemini API returned status ${response.status}: ${errText.slice(0, 200)}`,
+          status: response.status,
+        };
       }
       const data = await response.json();
       const candidates = data.candidates as Array<{ content: { parts: Array<{ text: string }> } }> | undefined;
@@ -120,25 +181,45 @@ async function rawDevChat(
     }
 
     if (provider === "claude") {
-      const response = await fetch(PROVIDER_ENDPOINTS["claude"], {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
+      const { response, timedOut, networkError } = await fetchWithTimeout(
+        PROVIDER_ENDPOINTS["claude"],
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-key": apiKey,
+            "anthropic-version": "2023-06-01",
+          },
+          body: JSON.stringify({
+            model,
+            // Cache attached project files + Dev Mode prompt across turns
+            system: [
+              {
+                type: "text",
+                text: systemPrompt,
+                cache_control: { type: "ephemeral" },
+              },
+            ],
+            messages: conversationMessages,
+            max_tokens: 16000,
+            temperature: 0.7,
+          }),
         },
-        body: JSON.stringify({
-          model,
-          system: systemPrompt,
-          messages: conversationMessages,
-          max_tokens: 16000,
-          temperature: 0.7,
-        }),
         signal,
-      });
+      );
+      if (timedOut) {
+        return { text: "", error: `Claude timed out after ${timeoutSecs}s (status 504).`, status: 504 };
+      }
+      if (networkError || !response) {
+        return { text: "", error: `Claude connection failed (status 502): ${networkError ?? "No response"}`, status: 502 };
+      }
       if (!response.ok) {
         const errText = await response.text();
-        return { text: "", error: `Claude API returned status ${response.status}: ${errText.slice(0, 200)}` };
+        return {
+          text: "",
+          error: `Claude API returned status ${response.status}: ${errText.slice(0, 200)}`,
+          status: response.status,
+        };
       }
       const data = await response.json();
       const content = data.content as Array<{ text: string }> | undefined;
@@ -155,33 +236,48 @@ async function rawDevChat(
       endpoint = PROVIDER_ENDPOINTS[provider] ?? PROVIDER_ENDPOINTS["openai"];
     }
 
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+    const providerName =
+      provider === "deepseek" ? "DeepSeek" : provider === "openai" ? "OpenAI" : "Custom provider";
+
+    const { response, timedOut, networkError } = await fetchWithTimeout(
+      endpoint,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: systemPrompt },
+            ...conversationMessages,
+          ],
+          temperature: 0.7,
+          max_tokens: 16000,
+        }),
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...conversationMessages,
-        ],
-        temperature: 0.7,
-        max_tokens: 16000,
-      }),
       signal,
-    });
+    );
+    if (timedOut) {
+      return { text: "", error: `${providerName} timed out after ${timeoutSecs}s (status 504).`, status: 504 };
+    }
+    if (networkError || !response) {
+      return { text: "", error: `${providerName} connection failed (status 502): ${networkError ?? "No response"}`, status: 502 };
+    }
     if (!response.ok) {
       const errText = await response.text();
-      const providerName = provider === "deepseek" ? "DeepSeek" : provider === "openai" ? "OpenAI" : "Custom provider";
-      return { text: "", error: `${providerName} API returned status ${response.status}: ${errText.slice(0, 200)}` };
+      return {
+        text: "",
+        error: `${providerName} API returned status ${response.status}: ${errText.slice(0, 200)}`,
+        status: response.status,
+      };
     }
     const data = await response.json();
     const choices = data.choices as Array<{ message: { content: string } }> | undefined;
     return { text: choices?.[0]?.message?.content ?? "", error: null };
   } catch (err) {
-    return { text: "", error: (err as Error).message || "The AI provider request failed." };
+    return { text: "", error: (err as Error).message || "The AI provider request failed.", status: 502 };
   }
 }
 
@@ -310,7 +406,7 @@ export async function handleDevAssistant(req: Request, body: DevAssistantRequest
     }
 
     // ---- 5. Raw chat call: zero RPG wrappers ----
-    const { text, error: providerError } = await rawDevChat(
+    const { text, error: providerError, status: providerStatus } = await rawDevChat(
       activeKey.provider,
       activeKey.api_key,
       activeKey.base_url,
@@ -326,7 +422,11 @@ export async function handleDevAssistant(req: Request, body: DevAssistantRequest
         return json({ aborted: true }, 499);
       }
       console.error("devAssistant provider error:", providerError);
-      return json({ error: providerError }, 502);
+      const safeStatus =
+        providerStatus && [401, 402, 403, 408, 429, 500, 502, 503, 504].includes(providerStatus)
+          ? providerStatus
+          : 502;
+      return json({ error: providerError }, safeStatus);
     }
 
     if (!text.trim()) {
