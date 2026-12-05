@@ -381,7 +381,16 @@ export function buildConversationMessages(
   }
 
   // 2. Slice the array so we only keep this current day's turns
-  const currentDayHistory = history.slice(startIndex);
+  let currentDayHistory = history.slice(startIndex);
+
+  // Drop the current turn's raw player message if the frontend already included it
+  // (it gets pushed cleanly right below as `latestUserPrompt` with its directives).
+  if (
+    currentDayHistory.length > 0 &&
+    currentDayHistory[currentDayHistory.length - 1].role === 'player'
+  ) {
+    currentDayHistory = currentDayHistory.slice(0, -1);
+  }
 
   const messages: Array<{ role: string; content: string }> = [];
 
