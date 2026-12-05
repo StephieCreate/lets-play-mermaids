@@ -1,6 +1,31 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useChatScrollBottom } from '@/hooks/useChatScrollBottom';
-import { ArrowLeft, Send, Waves, BookOpen, ScrollText, Home, Sparkles, Box, Loader2, Trash2, AlertTriangle, X, Dices, Sun, Copy, Check, Bug, Minus, Plus, RefreshCw, Square } from 'lucide-react';
+import {
+  ArrowLeft,
+  Send,
+  Waves,
+  BookOpen,
+  ScrollText,
+  Home,
+  Sparkles,
+  Box,
+  Loader2,
+  Trash2,
+  AlertTriangle,
+  X,
+  Dices,
+  Sun,
+  Copy,
+  Check,
+  Bug,
+  Minus,
+  Plus,
+  RefreshCw,
+  Square,
+  RotateCcw,
+  Pencil,
+  Clock,
+} from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useAiPreferences } from '@/context/AiPreferencesContext';
 import { supabase } from '@/lib/supabase';
@@ -24,6 +49,7 @@ interface PlayScreenProps {
 
 type TabId = 'play' | 'daily-save-log' | 'narrative-summaries' | 'grotto-registry' | 'plot-wishlist' | 'extras';
 type StatPillId = 'stamina' | 'hp' | 'level' | 'bond';
+type ProviderKey = 'deepseek' | 'claude' | 'openai' | 'gemini' | 'local' | 'custom' | 'unknown';
 
 const tabs: { id: TabId; label: string; icon: typeof Waves }[] = [
   { id: 'play', label: 'Play', icon: Waves },
@@ -60,8 +86,208 @@ interface ParsedStats {
   bond_xp?: number;
 }
 
+interface NarrateErrorInfo {
+  title: string;
+  message: string;
+  peakHoursNote: string | null;
+  rawDetail: string | null;
+  statusCode: number | null;
+  canResubmit: boolean;
+}
+
+interface PreTurnSnapshot {
+  playerSeq: number;
+  storyState: Record<string, unknown>;
+  turnCount: number;
+  gentleDay: boolean;
+}
+
 const nextSeqFor = (messages: ChatMessage[]) =>
   messages.reduce((max, m) => Math.max(max, m.seq), -1) + 1;
+
+function detectProviderKey(
+  provider?: string | null,
+  modelId?: string | null,
+  rawError?: string | null,
+): ProviderKey {
+  const haystack = `${provider ?? ''} ${modelId ?? ''} ${rawError ?? ''}`.toLowerCase();
+  if (haystack.includes('deepseek')) return 'deepseek';
+  if (haystack.includes('claude') || haystack.includes('anthropic')) return 'claude';
+  if (haystack.includes('openai') || haystack.includes('gpt')) return 'openai';
+  if (haystack.includes('gemini') || haystack.includes('google')) return 'gemini';
+  if (haystack.includes('local')) return 'local';
+  if (haystack.includes('custom')) return 'custom';
+  return 'unknown';
+}
+
+function getProviderLabel(key: ProviderKey): string {
+  switch (key) {
+    case 'deepseek':
+      return 'DeepSeek';
+    case 'claude':
+      return 'Claude';
+    case 'openai':
+      return 'OpenAI';
+    case 'gemini':
+      return 'Gemini';
+    case 'local':
+      return 'Local AI';
+    case 'custom':
+      return 'your custom AI provider';
+    default:
+      return 'your AI provider';
+  }
+}
+
+/**
+ * Checks UTC time against typical high-congestion windows for the active AI provider
+ * so players in any timezone get an accurate peak-hours heads-up.
+ */
+function getPeakHoursNote(providerKey: ProviderKey): string | null {
+  const now = new Date();
+  const utcMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const label = getProviderLabel(providerKey);
+
+  if (providerKey === 'deepseek') {
+    // DeepSeek congestion peaks heavily from 00:30–10:00 UTC (evening US / daytime Asia)
+    if (utcMinutes >= 30 && utcMinutes < 600) {
+      return 'Peak hours for DeepSeek right now (typically busiest 00:30–10:00 UTC / US evenings). Replies can slow down or time out — try resubmitting, switching to Flash or another key in AI Config, or trying again later.';
+    }
+    return 'DeepSeek may be experiencing a brief traffic spike. Try resubmitting now or again in a few minutes.';
+  }
+
+  if (providerKey === 'claude' || providerKey === 'openai' || providerKey === 'gemini') {
+    // US & Europe workday overlap: 13:00–22:00 UTC
+    if (utcMinutes >= 780 && utcMinutes < 1320) {
+      return `Peak hours for ${label} right now (typically busiest 13:00–22:00 UTC / US daytime). Heavy traffic can cause delays or timeouts — try resubmitting or trying again shortly.`;
+    }
+    return `${label} may be experiencing a brief traffic spike. Try resubmitting now or again in a few minutes.`;
+  }
+
+  if (providerKey === 'local' || providerKey === 'custom') {
+    return null;
+  }
+
+  return 'Your AI provider may be experiencing heavy traffic right now. Try resubmitting now or again in a few minutes.';
+}
+
+/**
+ * Maps Supabase Edge Function status codes (and upstream AI status codes wrapped in 502)
+ * into clear, actionable warnings with optional peak-hours guidance and Resubmit eligibility.
+ */
+function classifyNarrateError(
+  httpStatus: number | null,
+  rawError: string | null,
+  provider?: string | null,
+  modelId?: string | null,
+): NarrateErrorInfo {
+  const detail = rawError?.trim() || null;
+  const detailLower = (detail ?? '').toLowerCase();
+  const providerKey = detectProviderKey(provider, modelId, detail);
+  const providerLabel = getProviderLabel(providerKey);
+
+  // Pull embedded upstream status code if narrate wrapped a provider error inside HTTP 502
+  const embeddedStatusMatch = detail?.match(/\b(?:status|error|code)\s*[:=]?\s*(401|402|403|408|429|500|502|503|504|529|546)\b/i);
+  const effectiveStatus = embeddedStatusMatch ? parseInt(embeddedStatusMatch[1], 10) : httpStatus;
+
+  // 1. Offline / Network Drop
+  if (httpStatus === null) {
+    return {
+      title: 'Connection interrupted',
+      message: 'Could not reach the narrator server. Check your internet connection and resubmit your turn.',
+      peakHoursNote: null,
+      rawDetail: detail,
+      statusCode: null,
+      canResubmit: true,
+    };
+  }
+
+  // 2. Billing / Credits / Quota (402 or balance text)
+  if (
+    effectiveStatus === 402 ||
+    /insufficient\s*(?:balance|credits?|quota|funds)|out\s+of\s+credits?|billing\s+limit|credit\s+balance/i.test(detailLower)
+  ) {
+    return {
+      title: `${providerLabel} credits or quota exhausted`,
+      message: `Your ${providerLabel} account appears to be out of credits or has hit its spending limit. Top up your provider account or switch keys in Player Settings → AI Config.`,
+      peakHoursNote: null,
+      rawDetail: detail,
+      statusCode: effectiveStatus,
+      canResubmit: false,
+    };
+  }
+
+  // 3. Invalid / Missing API Key (401 / 403)
+  if (
+    effectiveStatus === 401 ||
+    effectiveStatus === 403 ||
+    /no ai api key|invalid.*api\s*key|unauthorized|authentication\s+failed|incorrect\s+api\s*key/i.test(detailLower)
+  ) {
+    return {
+      title: 'API key needs attention',
+      message: `${providerLabel} rejected your API key (or no active key is selected). Check your key in Player Settings → AI Config.`,
+      peakHoursNote: null,
+      rawDetail: detail,
+      statusCode: effectiveStatus,
+      canResubmit: false,
+    };
+  }
+
+  // 4. Timeout / Supabase Wall-Clock Limit (546 / 504 / 408)
+  if (
+    effectiveStatus === 546 ||
+    effectiveStatus === 504 ||
+    effectiveStatus === 408 ||
+    /timed?\s*out|timeout|deadline|worker_limit/i.test(detailLower)
+  ) {
+    return {
+      title: `${providerLabel} took too long to respond (${effectiveStatus ?? 'Timeout'})`,
+      message: 'The server timed out while waiting for the AI to finish writing your turn. Your message was saved — click Resubmit to try again, or try again later.',
+      peakHoursNote: getPeakHoursNote(providerKey),
+      rawDetail: detail,
+      statusCode: effectiveStatus,
+      canResubmit: true,
+    };
+  }
+
+  // 5. Rate Limit / Overloaded (429 / 529)
+  if (
+    effectiveStatus === 429 ||
+    effectiveStatus === 529 ||
+    /rate\s*limit|too\s+many\s+requests|overloaded|at\s+capacity|server\s+is\s+busy/i.test(detailLower)
+  ) {
+    return {
+      title: `${providerLabel} is overloaded right now (${effectiveStatus ?? 429})`,
+      message: `${providerLabel} is rate-limiting or temporarily at capacity. Wait a few seconds and click Resubmit, or try again later.`,
+      peakHoursNote: getPeakHoursNote(providerKey),
+      rawDetail: detail,
+      statusCode: effectiveStatus,
+      canResubmit: true,
+    };
+  }
+
+  // 6. Temporary Upstream / Server Hiccup (500 / 502 / 503)
+  if (effectiveStatus === 500 || effectiveStatus === 502 || effectiveStatus === 503) {
+    return {
+      title: `Temporary hiccup from ${providerLabel} (${effectiveStatus})`,
+      message: 'The AI returned a temporary server error or empty response. Your message is safe — click Resubmit to try again.',
+      peakHoursNote: getPeakHoursNote(providerKey),
+      rawDetail: detail,
+      statusCode: effectiveStatus,
+      canResubmit: true,
+    };
+  }
+
+  // 7. Generic fallback
+  return {
+    title: `The narrator could not respond${effectiveStatus ? ` (${effectiveStatus})` : ''}`,
+    message: detail || 'Something interrupted your turn. Try resubmitting, or edit your message and send again.',
+    peakHoursNote: null,
+    rawDetail: detail && detail.length > 0 ? null : `HTTP ${effectiveStatus ?? 'Error'}`,
+    statusCode: effectiveStatus,
+    canResubmit: true,
+  };
+}
 
 /**
  * Extracts Stamina, Health, Level, XP, Bond Level, and Bond XP from the markdown Daily Save Log.
@@ -104,9 +330,6 @@ function parseStatsFromSaveLog(logText: string): ParsedStats {
 
   return parsed;
 }
-
-const CLIENT_NARRATIVE_DIVIDER_RE =
-  /^(\s*(?:#{1,6}\s*)?(?:\*{1,2}|_{1,2})?[?NARRATIVE]?:?(?:\*{1,2}|_{1,2})?\s*)$/im;
 
 /**
  * Scans narrator chat messages in chronological order so any Bond Update, Stat Tracker,
@@ -182,18 +405,27 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
   const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<NarrateErrorInfo | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [gentleDay, setGentleDay] = useState(false);
   const gentleDayRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const preTurnSnapshotRef = useRef<PreTurnSnapshot | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Stat Tracker UI State
   const [openStatPill, setOpenStatPill] = useState<StatPillId | null>(null);
   const [syncingStats, setSyncingStats] = useState(false);
+
+  const autoGrow = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, []);
 
   const handleCopy = async (text: string, index: number) => {
     try {
@@ -208,6 +440,7 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
   const handleDeleteMessage = async (messageId: string) => {
     setDeletingId(messageId);
     setError(null);
+    setErrorInfo(null);
     const { error: deleteError } = await supabase.from('chat_messages').delete().eq('id', messageId);
     setDeletingId(null);
     if (deleteError) {
@@ -227,15 +460,27 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
     messagesRef.current = messages;
   }, [messages]);
 
-  // Silent helper to persist updated story_state to Supabase without sending a chat message
-  const persistStoryState = useCallback(async (nextState: Record<string, unknown>) => {
-    setPlaythrough((prev) => (prev ? { ...prev, story_state: nextState } : prev));
+  // Silent helper to persist updated story_state (and optional turn_count) to Supabase
+  const persistStoryState = useCallback(async (nextState: Record<string, unknown>, nextTurnCount?: number) => {
+    setPlaythrough((prev) =>
+      prev
+        ? {
+            ...prev,
+            story_state: nextState,
+            turn_count: typeof nextTurnCount === 'number' ? nextTurnCount : prev.turn_count,
+          }
+        : prev,
+    );
+    const payload: Record<string, unknown> = {
+      story_state: nextState,
+      updated_at: new Date().toISOString(),
+    };
+    if (typeof nextTurnCount === 'number') {
+      payload.turn_count = nextTurnCount;
+    }
     const { error: updateErr } = await supabase
       .from('playthroughs')
-      .update({
-        story_state: nextState,
-        updated_at: new Date().toISOString(),
-      })
+      .update(payload)
       .eq('id', playthroughId);
 
     if (updateErr) {
@@ -267,6 +512,49 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
     setSyncingStats(false);
   }, [playthroughId, playthrough?.story_state, persistStoryState]);
 
+  /**
+   * Restores pre-turn story_state & turn_count when rerolling or editing after a narrator reply.
+   * Uses the exact in-memory pre-turn snapshot when available, or cleanly recalculates from
+   * Daily Save Log + remaining chat messages if the page was refreshed since that turn.
+   */
+  const rollbackStatsBeforeResubmit = useCallback(
+    async (
+      remainingMessages: ChatMessage[],
+      playerSeq: number,
+    ): Promise<{ storyState: Record<string, unknown>; turnCount: number; gentleDay: boolean }> => {
+      const snap = preTurnSnapshotRef.current;
+      if (snap && snap.playerSeq === playerSeq) {
+        await persistStoryState(snap.storyState, snap.turnCount);
+        return {
+          storyState: snap.storyState,
+          turnCount: snap.turnCount,
+          gentleDay: snap.gentleDay,
+        };
+      }
+
+      const currentState = { ...((playthrough?.story_state ?? {}) as Record<string, unknown>) };
+      const { data: noteRow } = await supabase
+        .from('playthrough_notes')
+        .select('content')
+        .eq('playthrough_id', playthroughId)
+        .eq('tab', 'daily-save-log')
+        .maybeSingle();
+
+      const fromLog = noteRow?.content ? parseStatsFromSaveLog(noteRow.content as string) : {};
+      const extracted = parseStatsFromChatMessages(remainingMessages, fromLog);
+      const rolledBackState: Record<string, unknown> = { ...currentState, ...extracted };
+      const rolledBackTurns = Math.max(0, (playthrough?.turn_count ?? 1) - 1);
+
+      await persistStoryState(rolledBackState, rolledBackTurns);
+      return {
+        storyState: rolledBackState,
+        turnCount: rolledBackTurns,
+        gentleDay: false,
+      };
+    },
+    [playthrough, playthroughId, persistStoryState],
+  );
+
   useEffect(() => {
     let cancelled = false;
 
@@ -278,6 +566,10 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
       }
       setLoading(true);
       setMessages([]);
+      setError(null);
+      setErrorInfo(null);
+      preTurnSnapshotRef.current = null;
+
       const { data: pt, error: ptError } = await supabase
         .from('playthroughs')
         .select('id, character_id, user_id, title, apex_target, status, story_state, current_scene, turn_count, created_at, updated_at')
@@ -358,9 +650,6 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
     };
   }, [playthroughId, user?.id]);
 
-  // The useChatScrollBottom hook handles bottom-anchoring for new messages,
-  // tab switches, visibility, and rotation/resize.
-
   // --- Stat Values & Threshold Calculations ---
   const rawState = (playthrough?.story_state ?? {}) as Record<string, unknown>;
   const stamina = typeof rawState.stamina === 'number' ? rawState.stamina : 10;
@@ -431,57 +720,24 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
     persistStoryState({ ...rawState, bond_level: nextBondLvl, bond_xp: nextBondXp });
   };
 
-  const handleSend = async () => {
-    if (!input.trim() || sending || !character || !playthrough) return;
+  /**
+   * Shared narrator request runner used by both normal Send and Resubmit.
+   */
+  const runNarrateRequest = async (opts: {
+    playerMsg: ChatMessage;
+    historyForApi: ChatMessage[];
+    storyStateForApi: Record<string, unknown>;
+    usingGentleDay: boolean;
+    isResubmit: boolean;
+  }) => {
+    if (!character || !playthrough) return;
 
-    const currentSeq = nextSeqFor(messagesRef.current);
-    const currentInput = input.trim();
-    const playerMessage: ChatMessage = { id: null, role: 'player', content: currentInput, seq: currentSeq };
-    setMessages((prev) => [...prev, playerMessage]);
-    const usingGentleDay = gentleDayRef.current;
-    setInput('');
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
-    if (usingGentleDay) {
-      gentleDayRef.current = false;
-      setGentleDay(false);
-    }
-    setSending(true);
-    setError(null);
     const controller = new AbortController();
     abortControllerRef.current = controller;
-
-    // Persist the player's message
-    const { data: playerRow, error: playerSaveError } = await supabase
-      .from('chat_messages')
-      .insert({
-        playthrough_id: playthrough.id,
-        role: 'player',
-        content: currentInput,
-        seq: currentSeq,
-      })
-      .select('id')
-      .single();
-
-    if (playerRow) {
-      setMessages((prev) => prev.map((m) => (m === playerMessage ? { ...m, id: playerRow.id } : m)));
-    }
-
-    if (playerSaveError) {
-      console.error('Failed to save player message', playerSaveError);
-      if (playerSaveError.code === 'PGRST301' || playerSaveError.message.includes('JWT')) {
-        setError('Your session has expired. Please sign out and sign back in — your last message was not saved.');
-      } else {
-        setError('Your message could not be saved. Please try again.');
-      }
-      setSending(false);
-      return;
-    }
+    let chosenModelId: string | undefined;
 
     try {
       // Look up the bound model preference for the user's active key
-      let chosenModelId: string | undefined;
       if (user) {
         const { data: activeKeyRow } = await supabase
           .from('user_ai_keys_safe')
@@ -510,10 +766,10 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
           characterTraits: character.traits,
           apexTarget: playthrough.apex_target ?? '',
           currentScene: playthrough.current_scene,
-          storyState: playthrough.story_state,
-          playerInput: currentInput,
-          gentleDay: usingGentleDay,
-          conversationHistory: messagesRef.current,
+          storyState: opts.storyStateForApi,
+          playerInput: opts.playerMsg.content,
+          gentleDay: opts.usingGentleDay,
+          conversationHistory: opts.historyForApi,
           aiModel: chosenModelId,
         }),
         signal: controller.signal,
@@ -521,19 +777,34 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
 
       if (!response.ok) {
         const errData = await response.json().catch(() => null);
-        throw new Error(errData?.error || `The narrator could not respond (${response.status}).`);
+        const classified = classifyNarrateError(
+          response.status,
+          errData?.error ?? null,
+          activePreference?.provider,
+          chosenModelId,
+        );
+        setErrorInfo(classified);
+        return;
       }
 
       const data = await response.json();
       if (!data.narration) {
-        throw new Error('The narrator returned an empty response. Try again or check your AI key in AI Configuration.');
+        const classified = classifyNarrateError(
+          502,
+          'The narrator returned an empty response.',
+          activePreference?.provider,
+          chosenModelId,
+        );
+        setErrorInfo(classified);
+        return;
       }
 
+      const narratorSeq = opts.playerMsg.seq + 1;
       const narratorMessage: ChatMessage = {
         id: null,
         role: 'narrator',
         content: data.narration,
-        seq: currentSeq + 1,
+        seq: narratorSeq,
       };
 
       if (data.storyState && typeof data.storyState === 'object') {
@@ -556,7 +827,7 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
           playthrough_id: playthrough.id,
           role: 'narrator',
           content: data.narration,
-          seq: currentSeq + 1,
+          seq: narratorSeq,
         })
         .select('id')
         .single();
@@ -569,34 +840,268 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
       setMessages((prev) => [...prev, narratorMessage]);
     } catch (err) {
       if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
-        // Manual stop: no error banner. Restore the draft and roll back the
-        // optimistic player bubble (and its saved row) so no phantom turn remains.
-        setInput(currentInput);
-        window.setTimeout(() => autoGrow(), 0);
-        setMessages((prev) => prev.filter((m) => !(m.role === 'player' && m.seq === currentSeq)));
-        if (playerRow?.id) {
-          void supabase.from('chat_messages').delete().eq('id', playerRow.id);
+        if (!opts.isResubmit) {
+          // Manual stop on a fresh send: restore draft and roll back the optimistic player bubble
+          setInput(opts.playerMsg.content);
+          window.setTimeout(() => autoGrow(), 0);
+          setMessages((prev) => prev.filter((m) => !(m.role === 'player' && m.seq === opts.playerMsg.seq)));
+          if (opts.playerMsg.id) {
+            void supabase.from('chat_messages').delete().eq('id', opts.playerMsg.id);
+          }
         }
         setError(null);
+        setErrorInfo(null);
         return;
       }
       console.error('Narrate error', err);
-      setError(err instanceof Error ? err.message : 'The story could not continue. Please try again.');
+      const classified = classifyNarrateError(
+        null,
+        err instanceof Error ? err.message : null,
+        activePreference?.provider,
+        chosenModelId,
+      );
+      setErrorInfo(classified);
     } finally {
       setSending(false);
       abortControllerRef.current = null;
     }
   };
 
-  const autoGrow = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }, []);
+  const handleSend = async () => {
+    if (!input.trim() || sending || !character || !playthrough) return;
+
+    const existingMessages = messagesRef.current;
+    const currentSeq = nextSeqFor(existingMessages);
+    const currentInput = input.trim();
+    const usingGentleDay = gentleDayRef.current;
+
+    // Save pre-turn snapshot so Resubmit / Edit & Resubmit can cleanly roll back stats
+    const snapshotState = { ...((playthrough.story_state ?? {}) as Record<string, unknown>) };
+    preTurnSnapshotRef.current = {
+      playerSeq: currentSeq,
+      storyState: snapshotState,
+      turnCount: playthrough.turn_count ?? 0,
+      gentleDay: usingGentleDay,
+    };
+
+    const playerMessage: ChatMessage = { id: null, role: 'player', content: currentInput, seq: currentSeq };
+    setMessages((prev) => [...prev, playerMessage]);
+    setInput('');
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
+    if (usingGentleDay) {
+      gentleDayRef.current = false;
+      setGentleDay(false);
+    }
+    setSending(true);
+    setError(null);
+    setErrorInfo(null);
+
+    // Persist the player's message
+    const { data: playerRow, error: playerSaveError } = await supabase
+      .from('chat_messages')
+      .insert({
+        playthrough_id: playthrough.id,
+        role: 'player',
+        content: currentInput,
+        seq: currentSeq,
+      })
+      .select('id')
+      .single();
+
+    if (playerSaveError) {
+      console.error('Failed to save player message', playerSaveError);
+      setMessages((prev) => prev.filter((m) => !(m.role === 'player' && m.seq === currentSeq)));
+      setInput(currentInput);
+      window.setTimeout(() => autoGrow(), 0);
+      if (playerSaveError.code === 'PGRST301' || playerSaveError.message.includes('JWT')) {
+        setError('Your session has expired. Please sign out and sign back in — your last message was not saved.');
+      } else {
+        setError('Your message could not be saved. Please try again.');
+      }
+      setSending(false);
+      return;
+    }
+
+    const savedPlayerMsg: ChatMessage = { ...playerMessage, id: playerRow?.id ?? null };
+    if (playerRow?.id) {
+      setMessages((prev) => prev.map((m) => (m === playerMessage ? savedPlayerMsg : m)));
+    }
+
+    await runNarrateRequest({
+      playerMsg: savedPlayerMsg,
+      historyForApi: [...existingMessages, savedPlayerMsg],
+      storyStateForApi: snapshotState,
+      usingGentleDay,
+      isResubmit: false,
+    });
+  };
+
+  /**
+   * Dual-purpose Resubmit:
+   * - After an error (last message is player): retries that exact player message without duplicating it.
+   * - After a bad AI reply (last message is narrator): deletes the bad reply, rolls back pre-turn stats,
+   *   and regenerates a fresh narrator response for the preceding player message.
+   */
+  const handleResubmit = async () => {
+    if (sending || !character || !playthrough) return;
+    const currentMsgs = messagesRef.current;
+    if (currentMsgs.length === 0) return;
+
+    const lastMsg = currentMsgs[currentMsgs.length - 1];
+    const prevMsg = currentMsgs.length >= 2 ? currentMsgs[currentMsgs.length - 2] : null;
+
+    setSending(true);
+    setError(null);
+    setErrorInfo(null);
+
+    // Case 1: Retrying a failed player message (no narrator reply yet)
+    if (lastMsg.role === 'player') {
+      const snap = preTurnSnapshotRef.current;
+      const stateToUse =
+        snap && snap.playerSeq === lastMsg.seq
+          ? snap.storyState
+          : ({ ...((playthrough.story_state ?? {}) as Record<string, unknown>) });
+      const useGentle =
+        (snap && snap.playerSeq === lastMsg.seq ? snap.gentleDay : false) || gentleDayRef.current;
+
+      if (gentleDayRef.current) {
+        gentleDayRef.current = false;
+        setGentleDay(false);
+      }
+
+      await runNarrateRequest({
+        playerMsg: lastMsg,
+        historyForApi: currentMsgs,
+        storyStateForApi: stateToUse,
+        usingGentleDay: useGentle,
+        isResubmit: true,
+      });
+      return;
+    }
+
+    // Case 2: Rerolling the latest narrator reply
+    if (lastMsg.role === 'narrator' && prevMsg?.role === 'player') {
+      if (lastMsg.id) {
+        const { error: deleteErr } = await supabase
+          .from('chat_messages')
+          .delete()
+          .eq('id', lastMsg.id);
+        if (deleteErr) {
+          console.error('Failed to remove previous narrator reply before resubmit', deleteErr);
+          setError('Could not remove the previous reply to resubmit. Please try again.');
+          setSending(false);
+          return;
+        }
+      }
+
+      const remainingMessages = currentMsgs.slice(0, -1);
+      setMessages(remainingMessages);
+
+      const rolledBack = await rollbackStatsBeforeResubmit(remainingMessages, prevMsg.seq);
+      const useGentle = rolledBack.gentleDay || gentleDayRef.current;
+      if (gentleDayRef.current) {
+        gentleDayRef.current = false;
+        setGentleDay(false);
+      }
+
+      // Refresh snapshot so a second consecutive Resubmit still rolls back cleanly
+      preTurnSnapshotRef.current = {
+        playerSeq: prevMsg.seq,
+        storyState: rolledBack.storyState,
+        turnCount: rolledBack.turnCount,
+        gentleDay: useGentle,
+      };
+
+      await runNarrateRequest({
+        playerMsg: prevMsg,
+        historyForApi: remainingMessages,
+        storyStateForApi: rolledBack.storyState,
+        usingGentleDay: useGentle,
+        isResubmit: true,
+      });
+      return;
+    }
+
+    setSending(false);
+  };
+
+  /**
+   * Pulls the last player message back into the text box (rolling back any flawed narrator reply
+   * and pre-turn stats) so the player can fix a typo or reword before resending.
+   */
+  const handleEditAndResubmit = async () => {
+    if (sending || !playthrough) return;
+    const currentMsgs = messagesRef.current;
+    if (currentMsgs.length === 0) return;
+
+    const lastMsg = currentMsgs[currentMsgs.length - 1];
+    const prevMsg = currentMsgs.length >= 2 ? currentMsgs[currentMsgs.length - 2] : null;
+
+    setError(null);
+    setErrorInfo(null);
+
+    if (lastMsg.role === 'player') {
+      if (lastMsg.id) {
+        const { error: deleteErr } = await supabase.from('chat_messages').delete().eq('id', lastMsg.id);
+        if (deleteErr) {
+          console.error('Failed to pull message back for editing', deleteErr);
+          setError('Could not load your message for editing. Please try again.');
+          return;
+        }
+      }
+
+      const snap = preTurnSnapshotRef.current;
+      if (snap && snap.playerSeq === lastMsg.seq && snap.gentleDay) {
+        gentleDayRef.current = true;
+        setGentleDay(true);
+      }
+      preTurnSnapshotRef.current = null;
+
+      setMessages(currentMsgs.slice(0, -1));
+      setInput(lastMsg.content);
+      window.setTimeout(() => {
+        autoGrow();
+        textareaRef.current?.focus();
+      }, 0);
+      return;
+    }
+
+    if (lastMsg.role === 'narrator' && prevMsg?.role === 'player') {
+      const idsToDelete = [lastMsg.id, prevMsg.id].filter((id): id is string => Boolean(id));
+      if (idsToDelete.length > 0) {
+        const { error: deleteErr } = await supabase
+          .from('chat_messages')
+          .delete()
+          .in('id', idsToDelete);
+        if (deleteErr) {
+          console.error('Failed to clear last turn for editing', deleteErr);
+          setError('Could not clear the last turn for editing. Please try again.');
+          return;
+        }
+      }
+
+      const withoutTurn = currentMsgs.slice(0, -2);
+      const rolledBack = await rollbackStatsBeforeResubmit(withoutTurn, prevMsg.seq);
+      if (rolledBack.gentleDay) {
+        gentleDayRef.current = true;
+        setGentleDay(true);
+      }
+      preTurnSnapshotRef.current = null;
+
+      setMessages(withoutTurn);
+      setInput(prevMsg.content);
+      window.setTimeout(() => {
+        autoGrow();
+        textareaRef.current?.focus();
+      }, 0);
+    }
+  };
 
   const handleClearChat = async () => {
     setError(null);
+    setErrorInfo(null);
     setShowClearConfirm(false);
     const { error: clearError } = await supabase
       .from('chat_messages')
@@ -606,6 +1111,7 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
       setError('Could not clear the chat. Please try again.');
       return;
     }
+    preTurnSnapshotRef.current = null;
     setMessages([]);
   };
 
@@ -633,6 +1139,15 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
       textareaRef.current?.focus();
     }, 0);
   };
+
+  // Determine whether the latest turn in chat supports Resubmit / Edit & Resubmit
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+  const secondLastMessage = messages.length >= 2 ? messages[messages.length - 2] : null;
+  const canResubmitLatestTurn =
+    !sending &&
+    Boolean(lastMessage) &&
+    (lastMessage?.role === 'player' ||
+      (lastMessage?.role === 'narrator' && secondLastMessage?.role === 'player'));
 
   if (loading) {
     return (
@@ -1034,51 +1549,78 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
                 </div>
               )}
 
-              {messages.map((msg, i) => (
-                <div
-                  key={msg.id ?? `local-${i}`}
-                  className={`group relative rounded-2xl border p-4 sm:p-5 ${
-                    msg.role === 'narrator'
-                      ? 'border-abyss-600/30 bg-abyss-950/40'
-                      : 'border-abyss-400/30 bg-abyss-600/20'
-                  }`}
-                >
-                  <div className="mb-2 flex items-center justify-between">
-                    <p className={`text-xs font-semibold uppercase tracking-[0.16em] ${msg.role === 'narrator' ? 'text-abyss-300/70' : 'text-abyss-200/70'}`}>
-                      {msg.role === 'narrator' ? 'Narrator' : 'You'}
-                    </p>
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => handleCopy(msg.content, i)}
-                        className="opacity-0 transition-opacity group-hover:opacity-100 flex items-center justify-center h-6 w-6 rounded-md text-muted hover:text-pearl hover:bg-abyss-700/50"
-                        title="Copy message"
-                      >
-                        {copiedIndex === i ? (
-                          <Check className="h-4 w-4 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-4 w-4" />
+              {messages.map((msg, i) => {
+                const isLatestMessage = i === messages.length - 1;
+                const showTurnResubmit = isLatestMessage && canResubmitLatestTurn;
+
+                return (
+                  <div
+                    key={msg.id ?? `local-${i}`}
+                    className={`group relative rounded-2xl border p-4 sm:p-5 ${
+                      msg.role === 'narrator'
+                        ? 'border-abyss-600/30 bg-abyss-950/40'
+                        : 'border-abyss-400/30 bg-abyss-600/20'
+                    }`}
+                  >
+                    <div className="mb-2 flex items-center justify-between">
+                      <p className={`text-xs font-semibold uppercase tracking-[0.16em] ${msg.role === 'narrator' ? 'text-abyss-300/70' : 'text-abyss-200/70'}`}>
+                        {msg.role === 'narrator' ? 'Narrator' : 'You'}
+                      </p>
+                      <div className="flex items-center gap-1">
+                        {showTurnResubmit && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={handleResubmit}
+                              className="opacity-80 sm:opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 flex items-center justify-center h-6 w-6 rounded-md text-foam-300/80 hover:text-pearl hover:bg-abyss-700/50"
+                              title={msg.role === 'narrator' ? 'Resubmit & regenerate this reply' : 'Resubmit this message'}
+                              aria-label={msg.role === 'narrator' ? 'Resubmit and regenerate this reply' : 'Resubmit this message'}
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleEditAndResubmit}
+                              className="opacity-80 sm:opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 flex items-center justify-center h-6 w-6 rounded-md text-muted hover:text-pearl hover:bg-abyss-700/50"
+                              title="Edit your message & resubmit"
+                              aria-label="Edit your message and resubmit"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          </>
                         )}
-                      </button>
-                      {msg.id && (
                         <button
-                          onClick={() => handleDeleteMessage(msg.id!)}
-                          disabled={deletingId === msg.id}
-                          className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40 flex items-center justify-center h-6 w-6 rounded-md text-muted hover:text-coral-300 hover:bg-coral-900/30"
-                          title="Delete message"
-                          aria-label="Delete message"
+                          onClick={() => handleCopy(msg.content, i)}
+                          className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 flex items-center justify-center h-6 w-6 rounded-md text-muted hover:text-pearl hover:bg-abyss-700/50"
+                          title="Copy message"
                         >
-                          {deletingId === msg.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                          {copiedIndex === i ? (
+                            <Check className="h-4 w-4 text-emerald-400" />
+                          ) : (
+                            <Copy className="h-4 w-4" />
+                          )}
                         </button>
-                      )}
+                        {msg.id && (
+                          <button
+                            onClick={() => handleDeleteMessage(msg.id!)}
+                            disabled={deletingId === msg.id}
+                            className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40 flex items-center justify-center h-6 w-6 rounded-md text-muted hover:text-coral-300 hover:bg-coral-900/30"
+                            title="Delete message"
+                            aria-label="Delete message"
+                          >
+                            {deletingId === msg.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                          </button>
+                        )}
+                      </div>
                     </div>
+                    {msg.role === 'narrator' ? (
+                      <MarkdownNarrative content={msg.content} fontFamilyClass={fontFamilyClass} fontPx={fontPx} />
+                    ) : (
+                      <p className={`whitespace-pre-wrap text-pearl/90 ${fontFamilyClass}`} style={{ fontSize: fontPx }}>{msg.content}</p>
+                    )}
                   </div>
-                  {msg.role === 'narrator' ? (
-                    <MarkdownNarrative content={msg.content} fontFamilyClass={fontFamilyClass} fontPx={fontPx} />
-                  ) : (
-                    <p className={`whitespace-pre-wrap text-pearl/90 ${fontFamilyClass}`} style={{ fontSize: fontPx }}>{msg.content}</p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
 
               {sending && (
                 <div className="rounded-2xl border border-abyss-600/30 bg-abyss-950/40 p-4 sm:p-5">
@@ -1089,6 +1631,66 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
                 </div>
               )}
 
+              {/* Rich Narrate Error Warning + Peak-Hours Notice + Resubmit Actions */}
+              {errorInfo && (
+                <div className="rounded-xl border border-coral-500/35 bg-coral-950/35 p-4 text-sm shadow-lg">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-coral-300" />
+                      <div className="space-y-1.5">
+                        <p className="font-semibold text-coral-200">{errorInfo.title}</p>
+                        <p className="leading-relaxed text-coral-200/90">{errorInfo.message}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setErrorInfo(null)}
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-coral-300/70 transition-colors hover:bg-coral-900/40 hover:text-coral-100"
+                      aria-label="Dismiss warning"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {errorInfo.peakHoursNote && (
+                    <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-950/35 px-3 py-2 text-xs leading-relaxed text-amber-200/95">
+                      <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+                      <span>{errorInfo.peakHoursNote}</span>
+                    </div>
+                  )}
+
+                  {errorInfo.rawDetail && (
+                    <p className="mt-2 font-mono text-[11px] text-coral-300/60">
+                      Details: {errorInfo.rawDetail}
+                    </p>
+                  )}
+
+                  {canResubmitLatestTurn && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {errorInfo.canResubmit && (
+                        <button
+                          type="button"
+                          onClick={handleResubmit}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-foam-400/40 bg-abyss-700/70 px-3 py-1.5 text-xs font-semibold text-pearl transition-colors hover:border-foam-300/70 hover:bg-abyss-600/80"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Resubmit
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleEditAndResubmit}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-abyss-500/40 bg-abyss-900/60 px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-abyss-300/60 hover:text-pearl"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit &amp; Resubmit
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Simple non-narrate errors (e.g., DB save/delete errors) */}
               {error && (
                 <p className="rounded-lg border border-coral-600/30 bg-coral-600/10 px-4 py-3 text-sm text-coral-300">{error}</p>
               )}
@@ -1209,7 +1811,7 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
               </button>
               <button
                 onClick={() => setShowClearConfirm(false)}
-                className="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-abyss-600/40 px-4 py-2.5 text-sm font-medium text-muted transition-colors hover:border-abyss-300/50 hover:text-pearl"
+                className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg border border-abyss-600/40 px-4 py-2.5 text-sm font-medium text-muted transition-colors hover:border-abyss-300/50 hover:text-pearl"
               >
                 Cancel
               </button>
