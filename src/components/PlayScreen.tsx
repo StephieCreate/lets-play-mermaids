@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useChatScrollBottom } from '@/hooks/useChatScrollBottom';
 import {
   ArrowLeft,
@@ -25,6 +25,12 @@ import {
   RotateCcw,
   Pencil,
   Clock,
+  Sprout,
+  Leaf,
+  Snowflake,
+  Sunrise,
+  Sunset,
+  Moon,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useAiPreferences } from '@/context/AiPreferencesContext';
@@ -84,6 +90,13 @@ interface ParsedStats {
   xp?: number;
   bond_level?: number;
   bond_xp?: number;
+}
+
+interface WorldClockInfo {
+  season: string | null;
+  day: number | null;
+  year: number | null;
+  timeOfDay: string | null;
 }
 
 interface NarrateErrorInfo {
@@ -392,6 +405,114 @@ function parseStatsFromChatMessages(messages: ChatMessage[], current: ParsedStat
   return result;
 }
 
+function normalizeSeason(raw?: string | null): string | null {
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower.includes('spring')) return 'Spring';
+  if (lower.includes('summer')) return 'Summer';
+  if (lower.includes('fall') || lower.includes('autumn')) return 'Fall';
+  if (lower.includes('winter')) return 'Winter';
+  return null;
+}
+
+function cleanTimeOfDay(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/[*_~`[\]]/g, '')
+    .split(/\s*(?:\(|—|--|\||\/)\s*/)[0]
+    .replace(/\.+$/, '')
+    .trim();
+
+  if (!cleaned) return null;
+  if (/^(?:phase|n\/a|none|pending|tbd|waiting|unknown|time\s*clock)$/i.test(cleaned)) {
+    return null;
+  }
+  return cleaned.length > 22 ? `${cleaned.slice(0, 21)}…` : cleaned;
+}
+
+function parseDateAndTimeFromBlock(block: string): Partial<WorldClockInfo> {
+  const found: Partial<WorldClockInfo> = {};
+  if (!block) return found;
+
+  // Match "Current Date: Spring, Day 5, Year 1" or "Date: Spring, Day 5, Year 1"
+  const dateLine =
+    block.match(/(?:Current\s+)?Date:\s*([^\n]+)/i)?.[1] ??
+    block.match(/\b((?:Spring|Summer|Fall|Autumn|Winter)[^\n]*\bDay\s*\d+[^\n]*)/i)?.[1];
+
+  if (dateLine) {
+    const season = normalizeSeason(dateLine);
+    const dayMatch = dateLine.match(/\bDay\s*(\d+)/i);
+    const yearMatch = dateLine.match(/\bYear\s*(\d+)/i);
+    if (season) found.season = season;
+    if (dayMatch) found.day = parseInt(dayMatch[1], 10);
+    if (yearMatch) found.year = parseInt(yearMatch[1], 10);
+  }
+
+  // Match "Time Clock: Afternoon" or "Time of Day: Morning"
+  const timeLine = block.match(/(?:Time\s+Clock|Time\s+of\s+Day|Current\s+Time):\s*([^\n]+)/i)?.[1];
+  const cleanedTime = cleanTimeOfDay(timeLine);
+  if (cleanedTime) {
+    found.timeOfDay = cleanedTime;
+  }
+
+  return found;
+}
+
+/**
+ * Derives the live Season/Day/Year and Time of Day strictly for read-only display:
+ * story_state fallback -> Daily Save Log baseline -> chronological AI OOC updates.
+ */
+function deriveWorldClock(
+  messages: ChatMessage[],
+  saveLogText: string,
+  storyState: Record<string, unknown>,
+): WorldClockInfo {
+  const result: WorldClockInfo = {
+    season: normalizeSeason(typeof storyState.current_season === 'string' ? storyState.current_season : null),
+    day: null,
+    year: typeof storyState.current_year === 'number' ? storyState.current_year : null,
+    timeOfDay: null,
+  };
+
+  // 1. Baseline from Daily Save Log (keeps badges accurate right after Clear Chat)
+  if (saveLogText) {
+    const cleanLog = saveLogText.replace(/[*_~`[\]]/g, '');
+    const fromLog = parseDateAndTimeFromBlock(cleanLog);
+    if (fromLog.season) result.season = fromLog.season;
+    if (fromLog.day !== undefined) result.day = fromLog.day;
+    if (fromLog.year !== undefined) result.year = fromLog.year;
+    if (fromLog.timeOfDay) result.timeOfDay = fromLog.timeOfDay;
+  }
+
+  // 2. Chronological updates from every Narrator OOC block
+  for (const m of messages) {
+    if (m.role !== 'narrator') continue;
+
+    const lines = m.content.split(/\r?\n/);
+    let metaEnd = lines.length;
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (trimmed.length > 0 && trimmed.length <= 40 && trimmed.replace(/[^A-Za-z]/g, '').toUpperCase() === 'NARRATIVE') {
+        metaEnd = i;
+        break;
+      }
+    }
+
+    const cleanMeta = lines
+      .slice(0, metaEnd)
+      .join('\n')
+      .replace(/[*_~`[\]]/g, '');
+
+    const fromTurn = parseDateAndTimeFromBlock(cleanMeta);
+    if (fromTurn.season) result.season = fromTurn.season;
+    if (fromTurn.day !== undefined) result.day = fromTurn.day;
+    if (fromTurn.year !== undefined) result.year = fromTurn.year;
+    if (fromTurn.timeOfDay) result.timeOfDay = fromTurn.timeOfDay;
+  }
+
+  return result;
+}
+
 export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBug }: PlayScreenProps) {
   const { user } = useAuth();
   const { activePreference } = useAiPreferences();
@@ -419,6 +540,27 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
   // Stat Tracker UI State
   const [openStatPill, setOpenStatPill] = useState<StatPillId | null>(null);
   const [syncingStats, setSyncingStats] = useState(false);
+  const [saveLogBaseline, setSaveLogBaseline] = useState('');
+
+  // Keep a lightweight read-only copy of the Daily Save Log so Date & Time stay accurate after Clear Chat or saving
+  useEffect(() => {
+    if (!user || activeTab !== 'play') return;
+    let cancelled = false;
+    (async () => {
+      const { data } = await supabase
+        .from('playthrough_notes')
+        .select('content')
+        .eq('playthrough_id', playthroughId)
+        .eq('tab', 'daily-save-log')
+        .maybeSingle();
+      if (!cancelled) {
+        setSaveLogBaseline((data?.content as string) ?? '');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [playthroughId, user?.id, activeTab]);
 
   const autoGrow = useCallback(() => {
     const el = textareaRef.current;
@@ -669,6 +811,57 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
   const hpPercent = Math.max(0, Math.min(100, (hp / Math.max(1, maxHp)) * 100));
   const lvlPercent = Math.max(0, Math.min(100, (xp / xpTarget) * 100));
   const bondPercent = Math.max(0, Math.min(100, (bondXp / bondXpTarget) * 100));
+
+  // --- Read-Only Season/Day/Year & Time of Day Display ---
+  const worldClock = useMemo(
+    () => deriveWorldClock(messages, saveLogBaseline, rawState),
+    [messages, saveLogBaseline, rawState],
+  );
+
+  const dateLabel = [
+    worldClock.season,
+    worldClock.day !== null ? `Day ${worldClock.day}` : null,
+    worldClock.year !== null ? `Yr ${worldClock.year}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const SeasonIcon =
+    worldClock.season === 'Summer'
+      ? Sun
+      : worldClock.season === 'Fall'
+        ? Leaf
+        : worldClock.season === 'Winter'
+          ? Snowflake
+          : Sprout;
+
+  const seasonIconClass =
+    worldClock.season === 'Summer'
+      ? 'text-amber-300'
+      : worldClock.season === 'Fall'
+        ? 'text-orange-300'
+        : worldClock.season === 'Winter'
+          ? 'text-sky-300'
+          : 'text-emerald-300';
+
+  const timeLower = (worldClock.timeOfDay ?? '').toLowerCase();
+  const TimeIcon =
+    /\b(night|midnight|dark)\b/.test(timeLower)
+      ? Moon
+      : /\b(evening|dusk|sunset|twilight|late afternoon)\b/.test(timeLower)
+        ? Sunset
+        : /\b(morning|dawn|sunrise)\b/.test(timeLower)
+          ? Sunrise
+          : Sun;
+
+  const timeIconClass =
+    /\b(night|midnight|dark)\b/.test(timeLower)
+      ? 'text-indigo-300'
+      : /\b(evening|dusk|sunset|twilight|late afternoon)\b/.test(timeLower)
+        ? 'text-orange-300'
+        : /\b(morning|dawn|sunrise)\b/.test(timeLower)
+          ? 'text-amber-300'
+          : 'text-yellow-300';
 
   // --- Silent Stat Adjustment Handlers ---
   const adjustStamina = (delta: number) => {
@@ -1213,10 +1406,10 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
             </div>
           </div>
 
-          {/* Bottom Row: Liquid-Fill Stat Tracker Pills (Stm / HP on Left, Lvl / Bond on Right) */}
-          <div className="flex items-center justify-between gap-2 border-t border-abyss-800/50 py-2">
+          {/* Bottom Row: Liquid-Fill Stat Tracker Pills + Read-Only Date & Time Badges */}
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-abyss-800/50 py-2">
             {/* Left Group: Stamina & HP */}
-            <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="order-1 flex items-center gap-1.5 sm:gap-2">
               {/* STAMINA CAPSULE */}
               <button
                 type="button"
@@ -1258,8 +1451,29 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
               </button>
             </div>
 
+            {/* Center on Desktop / Slim Sub-Row on Mobile: Season/Day/Year & Time of Day (Read-Only) */}
+            {(dateLabel || worldClock.timeOfDay) && (
+              <div className="order-3 flex w-full items-center justify-between gap-1.5 border-t border-abyss-800/40 pt-1.5 md:order-2 md:w-auto md:justify-center md:border-t-0 md:pt-0">
+                <span
+                  className="inline-flex select-none items-center gap-1.5 rounded-full border border-abyss-600/40 bg-abyss-900/55 px-2.5 py-0.5 text-[11px] font-medium text-pearl/85"
+                  title={dateLabel ? `Current Date: ${dateLabel}` : 'Current Date'}
+                >
+                  <SeasonIcon className={`h-3 w-3 shrink-0 ${seasonIconClass}`} />
+                  <span className="truncate">{dateLabel || '—'}</span>
+                </span>
+
+                <span
+                  className="inline-flex select-none items-center gap-1.5 rounded-full border border-abyss-600/40 bg-abyss-900/55 px-2.5 py-0.5 text-[11px] font-medium text-pearl/85"
+                  title={worldClock.timeOfDay ? `Time of Day: ${worldClock.timeOfDay}` : 'Time of Day'}
+                >
+                  <TimeIcon className={`h-3 w-3 shrink-0 ${timeIconClass}`} />
+                  <span className="truncate">{worldClock.timeOfDay || '—'}</span>
+                </span>
+              </div>
+            )}
+
             {/* Right Group: Level & Bond */}
-            <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="order-2 flex items-center gap-1.5 sm:gap-2 md:order-3">
               {/* LEVEL CAPSULE (Fills by XP %) */}
               <button
                 type="button"
