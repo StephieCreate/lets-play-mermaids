@@ -639,7 +639,7 @@ export default function DevModeStudio({
       setSectionError(
         updateError?.message
           ? `Could not save that section: ${updateError.message}`
-          : 'No matching rule row was updated in Supabase (check row permissions).',
+          : 'Supabase did not update any row (check rule_documents RLS update policy or row ownership).',
       );
       setSavingSection(false);
       return;
