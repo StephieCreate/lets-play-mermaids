@@ -615,42 +615,45 @@ export default function DevModeStudio({
 
     const updatedFullContent =
       file.content.slice(0, section.start) + replacement + file.content.slice(section.end);
+    const nowIso = new Date().toISOString();
 
     const { data: savedRows, error: updateError } =
       file.kind === 'rule'
         ? await supabase
             .from('rule_documents')
-            .upsert(
-              {
-                slug: file.slug,
-                title: file.title,
-                content: updatedFullContent,
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: 'user_id,slug' },
-            )
-            .select('id')
+            .update({
+              content: updatedFullContent,
+              updated_at: nowIso,
+            })
+            .eq('id', file.dbId)
+            .eq('user_id', user.id)
+            .select('id, content')
         : await supabase
             .from('user_custom_apexes')
             .update({ content: updatedFullContent })
             .eq('id', file.dbId)
-            .select('id');
+            .select('id, content');
 
     if (updateError || !savedRows || savedRows.length === 0) {
       console.error('Could not save patched section', updateError);
-      setSectionError('Could not save that section to Supabase. Please try again.');
+      setSectionError(
+        updateError?.message
+          ? `Could not save that section: ${updateError.message}`
+          : 'No matching rule row was updated in Supabase (check row permissions).',
+      );
       setSavingSection(false);
       return;
     }
 
-    const nowIso = new Date().toISOString();
+    const persistedContent = (savedRows[0] as { content?: string }).content ?? updatedFullContent;
+
     setFiles((prev) =>
       prev.map((f) =>
-        f.id === file.id ? { ...f, content: updatedFullContent, updatedAt: nowIso } : f,
+        f.id === file.id ? { ...f, content: persistedContent, updatedAt: nowIso } : f,
       ),
     );
     if (file.kind === 'rule') {
-      onRuleSaved?.(file.slug, updatedFullContent);
+      onRuleSaved?.(file.slug, persistedContent);
     }
     setEditingHitKey(null);
     setEditDraft('');
@@ -658,7 +661,7 @@ export default function DevModeStudio({
       fileId: file.id,
       title: file.title,
       heading: section.heading,
-      fullContent: updatedFullContent,
+      fullContent: persistedContent,
     });
     setCopiedBanner(false);
     setSavingSection(false);
