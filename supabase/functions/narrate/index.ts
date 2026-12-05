@@ -443,7 +443,7 @@ Deno.serve(async (req: Request) => {
       userPrompt,
     );
 
-    const { response: aiResponse, providerError } = await callAI(
+    const { response: aiResponse, providerError, providerStatus } = await callAI(
       activeKey.provider,
       activeKey.api_key,
       activeKey.base_url,
@@ -456,9 +456,13 @@ Deno.serve(async (req: Request) => {
 
     if (providerError) {
       console.error("AI provider error:", providerError);
+      const safeStatus =
+        providerStatus && [401, 402, 403, 408, 429, 500, 502, 503, 504].includes(providerStatus)
+          ? providerStatus
+          : 502;
       return new Response(
         JSON.stringify({ error: providerError }),
-        { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        { status: safeStatus, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
