@@ -266,8 +266,8 @@ export async function callAI(
       ? (reasoningEffort ?? (model.toLowerCase().includes("pro") ? DEEPSEEK_PRO_DEFAULT_REASONING : undefined))
       : undefined;
 
-  if (provider === "deepseek" && effectiveReasoningEffort) {
-    payload.reasoning_effort = effectiveReasoningEffort;
+  if (provider === "deepseek" && reasoningEffort) {
+    payload.reasoning_effort = reasoningEffort;
   }
 
   const { response, timedOut, networkError } = await fetchWithTimeout(
