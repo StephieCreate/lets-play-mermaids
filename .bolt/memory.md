@@ -2,8 +2,9 @@
 
 ## Product intent & audience
 
-- Web application with an AI narration feature served via a Supabase Edge Function (`narrate`).
-- The `narrate` function is substantial (~860+ lines) and contains detailed embedded AI prompt instructions (e.g., "RESPONSE BUDGET"), indicating a production-grade, structured AI output pipeline.
+- RPG web application ("Let's Play Mermaids") with AI narration served via a Supabase Edge Function (`narrate`, deepseek model with `deepseek-v4-pro`), built as a production-grade, structured AI pipeline with embedded prompt instructions (e.g., "RESPONSE BUDGET").
+- Gameplay model: players clear chat between "days"; narration state includes HP/Stamina/Bond stats, Day/Season/Time, turn counters, Gentle Day toggle, turn modes, and day-isolated conversation history.
+- Player-editable state files drive narration: Daily Save Log, Grotto Registry + Map, Plot Wishlist.
 
 ## Brand personality & voice
 
@@ -16,15 +17,15 @@
 
 ## Decisions, constraints & rationale
 
-- Backend: Supabase; Edge Functions are deployed directly to Supabase.
-- `narrate` function lives at `supabase/functions/narrate/`.
-- User preference: deploy existing code as-is without modifications; edits should be minimal and only when blockers prevent deployment.
-- During this turn the function had a genuine syntax error (~line 864): AI prompt text ("RESPONSE BUDGET…") had fallen outside its string literal (string closed ~line 862), making the file unparseable. Minimal repair moved the stray text back inside the string; no logic or behavior changed.
-- After the string-boundary fix, deployment succeeded; `narrate` is live on Supabase.
-- Earlier (broken) project state is recoverable via Version History.
+- Backend: Supabase; Edge Functions deployed directly. `narrate` lives at `supabase/functions/narrate/` with a helper `promptBuilder.ts`.
+- User preference: deploy code as-is; minimal edits only when blockers prevent deployment. Earlier broken states are recoverable via Version History.
+- DeepSeek prompt caching architecture (Zone 1/Zone 2): `messages[0]` (system prompt) must stay 100% static and byte-identical across turns — only static rules, lore, character/Apex profiles, formatting rules, and static anti-drift rails, with deterministic rule ordering. All per-turn dynamic content (stats, Save Log, Registry/Map, Wishlist, summaries, Gentle Day, live drift reminders) is appended after chat history on the final user message via `buildDynamicUserTail` (blocks: `<daily_save_log>`, `<grotto_registry>`, `<plot_wishlist>`).
+- Conversation history is day-isolated and append-only — no rolling `.slice(-N)` window, deliberately kept so the history prefix never shifts.
+- Cache telemetry added: every DeepSeek call logs `[deepseek-cache]` with `cache_hit`, `cache_miss`, `completion` tokens and prompt lengths, so hit rate is observable in function logs.
+- Rationale: mid-day mutations to state files previously rewrote the system prompt, invalidating the entire cached prefix (~24K recurring miss). Day changes or Save Log updates rebuild only the tail; the static system prefix stays cached.
 
 ## Open questions & assumptions
 
-- Exact functional purpose of the `narrate` edge function beyond AI-driven narration is not yet documented.
-- Whether additional Supabase Edge Functions exist or are planned.
-- Broader application scope and pages beyond the narration feature are not yet inferred.
+- Full functional surface of `narrate` beyond narration is not yet documented; whether other Edge Functions exist or are planned.
+- Whether the chunked-trim safeguard (work order item 4) is needed if history ever stops being day-isolated.
+- Effectiveness of the cache fix (observed hit rates in `[deepseek-cache]` logs) not yet confirmed by real usage data.
