@@ -105,7 +105,7 @@ export async function callAI(
   conversationMessages: Array<{ role: string; content: string }>,
   requestedModel?: string,
   signal?: AbortSignal,
-  reasoningEffort?: "none" | "low" | "high" | "max",
+  reasoningEffort?: "none" | "low" | "medium" | "high" | "max",
 ): Promise<{ response: Response | null; providerError: string | null; providerStatus?: number }> {
   // Use the specific model requested by the UI, or fallback to the provider's default
   const lookupKey = requestedModel || provider;
@@ -260,14 +260,22 @@ export async function callAI(
   };
 
   // === [SEARCH: DEEPSEEK REASONING EFFORT] ===
-  // Flash uses its explicit flashTuning effort; DeepSeek V4 Pro falls back to DEEPSEEK_PRO_DEFAULT_REASONING
+  // Flash uses its explicit flashTuning effort; DeepSeek V4 Pro falls back to DEEPSEEK_PRO_DEFAULT_REASONING.
+  // "medium" is mapped to "low": DeepSeek silently upgrades "medium" to "high" server-side.
+  const requestedEffort = reasoningEffort === "medium" ? "low" : reasoningEffort;
   const effectiveReasoningEffort =
     provider === "deepseek"
-      ? (reasoningEffort ?? (model.toLowerCase().includes("pro") ? DEEPSEEK_PRO_DEFAULT_REASONING : undefined))
+      ? (requestedEffort ?? (model.toLowerCase().includes("pro") ? DEEPSEEK_PRO_DEFAULT_REASONING : undefined))
       : undefined;
 
-  if (provider === "deepseek" && reasoningEffort) {
-    payload.reasoning_effort = reasoningEffort;
+  if (provider === "deepseek" && effectiveReasoningEffort) {
+    if (effectiveReasoningEffort === "none") {
+      payload.thinking = { type: "disabled" };
+      // reasoning_effort is intentionally omitted when thinking is disabled
+    } else {
+      payload.thinking = { type: "enabled" };
+      payload.reasoning_effort = effectiveReasoningEffort;
+    }
   }
 
   const { response, timedOut, networkError } = await fetchWithTimeout(

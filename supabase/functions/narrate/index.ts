@@ -451,7 +451,7 @@ Deno.serve(async (req: Request) => {
       conversationMessages,
       effectiveReq.aiModel,
       req.signal,
-      flashTuning?.reasoningEffort,
+      flashTuning?.reasoningEffort ?? body.aiThinkingLevel,
     );
 
     if (providerError) {

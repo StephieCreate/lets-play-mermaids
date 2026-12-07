@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useAiPreferences } from '@/context/AiPreferencesContext';
+import type { AiThinkingLevel } from '@/context/AiPreferencesContext';
 import { supabase } from '@/lib/supabase';
 
 type Provider = 'deepseek' | 'openai' | 'gemini' | 'claude' | 'custom';
@@ -104,6 +105,22 @@ const MODELS_BY_PROVIDER: Record<Provider, ModelOption[]> = {
 };
 
 const DEFAULT_PRICING: ModelOption = MODELS_BY_PROVIDER.deepseek[0];
+
+// DeepSeek V4 Pro's real thinking levels. "medium" is deliberately absent:
+// the DeepSeek API silently upgrades "medium" to "high".
+const DEEPSEEK_THINKING_LEVELS: { value: AiThinkingLevel; label: string }[] = [
+  { value: 'low', label: 'Low (Recommended)' },
+  { value: 'high', label: 'High' },
+  { value: 'max', label: 'Max' },
+  { value: 'none', label: 'Off' },
+];
+const DEEPSEEK_DEFAULT_THINKING: AiThinkingLevel = 'low';
+
+function normalizeThinkingLevel(raw: string | null | undefined): AiThinkingLevel | null {
+  if (raw === 'medium') return DEEPSEEK_DEFAULT_THINKING;
+  if (raw === 'none' || raw === 'low' || raw === 'high' || raw === 'max') return raw;
+  return null;
+}
 
 export default function AIConfiguration({ onSignIn }: AIConfigurationProps) {
   const { user } = useAuth();
@@ -657,23 +674,47 @@ function KeyCard({
     return localStorage.getItem(`model_pref_${row.id}`) || availableModels[0]?.id;
   });
 
+  const isDeepSeekPro = row.provider === 'deepseek' && selectedModel === 'deepseek-v4-pro';
+  const [thinkingLevel, setThinkingLevel] = useState<AiThinkingLevel | null>(() =>
+    isDeepSeekPro ? DEEPSEEK_DEFAULT_THINKING : null,
+  );
+
   // Once Supabase resolves, adopt its saved model (prevents a provider change from
   // resetting the model to a hardcoded default).
   useEffect(() => {
     if (!hydrated) return;
     if (activePreference?.provider === row.provider && activePreference.model) {
       setSelectedModel(activePreference.model);
+      // Stored DeepSeek preferences that are unset or "medium" normalize to "low"
+      // so the saved level takes effect immediately without a manual reset.
+      setThinkingLevel(
+        activePreference.model === 'deepseek-v4-pro'
+          ? normalizeThinkingLevel(activePreference.thinkingLevel) ?? DEEPSEEK_DEFAULT_THINKING
+          : null,
+      );
     }
   }, [hydrated, activePreference, row.provider]);
+
+  const persistChoice = (modelId: string, level: AiThinkingLevel | null) => {
+    localStorage.setItem(`model_pref_${row.id}`, modelId);
+    if (user) {
+      void savePreference(user.id, row.provider, modelId, level);
+    }
+    window.dispatchEvent(new Event('model_pref_changed'));
+  };
 
   const handleModelChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newModelId = e.target.value;
     setSelectedModel(newModelId);
-    localStorage.setItem(`model_pref_${row.id}`, newModelId);
-    if (user) {
-      void savePreference(user.id, row.provider, newModelId);
-    }
-    window.dispatchEvent(new Event('model_pref_changed'));
+    const nextLevel = newModelId === 'deepseek-v4-pro' ? DEEPSEEK_DEFAULT_THINKING : null;
+    setThinkingLevel(nextLevel);
+    persistChoice(newModelId, nextLevel);
+  };
+
+  const handleThinkingLevelChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const nextLevel = normalizeThinkingLevel(e.target.value) ?? DEEPSEEK_DEFAULT_THINKING;
+    setThinkingLevel(nextLevel);
+    persistChoice(selectedModel, nextLevel);
   };
 
   return (
@@ -733,6 +774,24 @@ function KeyCard({
                 {availableModels.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {isDeepSeekPro && (
+            <div className="flex min-w-0 flex-col gap-1">
+              <label className="text-[10px] font-semibold uppercase tracking-wider text-abyss-300/70">
+                Thinking Level
+              </label>
+              <select
+                value={thinkingLevel ?? DEEPSEEK_DEFAULT_THINKING}
+                onChange={handleThinkingLevelChange}
+                className="min-h-10 w-full rounded-lg border border-abyss-600/40 bg-abyss-950/60 px-3 py-2 text-xs text-pearl outline-none focus:border-abyss-400/60"
+              >
+                {DEEPSEEK_THINKING_LEVELS.map((l) => (
+                  <option key={l.value} value={l.value}>
+                    {l.label}
                   </option>
                 ))}
               </select>

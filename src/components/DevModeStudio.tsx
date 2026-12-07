@@ -524,6 +524,10 @@ export default function DevModeStudio({
             messages: history,
             attachedFiles: attachedPayload,
             aiModel: chosenModel,
+            aiThinkingLevel:
+              chosenModel === 'deepseek-v4-pro'
+                ? (activePreference?.thinkingLevel ?? 'low')
+                : undefined,
           }),
           signal: controller.signal,
         });

@@ -21,6 +21,7 @@ export interface NarrateRequest {
   gentleDay?: boolean;
   conversationHistory?: ConversationTurn[];
   aiModel?: string;
+  aiThinkingLevel?: 'none' | 'low' | 'medium' | 'high' | 'max';
 }
 
 export interface NarrativeSummaryRow {

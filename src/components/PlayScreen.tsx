@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useAiPreferences } from '@/context/AiPreferencesContext';
+import type { AiThinkingLevel } from '@/context/AiPreferencesContext';
 import { supabase } from '@/lib/supabase';
 import type { Character, Playthrough } from '@/types/database';
 import { resolveApexName } from '@/lib/customApexes';
@@ -928,6 +929,7 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
     const controller = new AbortController();
     abortControllerRef.current = controller;
     let chosenModelId: string | undefined;
+    let chosenThinkingLevel: AiThinkingLevel | undefined;
 
     try {
       // Look up the bound model preference for the user's active key
@@ -943,6 +945,13 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
             (activePreference?.provider && activePreference.model
               ? activePreference.model
               : localStorage.getItem(`model_pref_${activeKeyRow.id}`)) ?? undefined;
+          if (chosenModelId === 'deepseek-v4-pro') {
+            const savedLevel = activePreference?.thinkingLevel;
+            const valid =
+              savedLevel === 'none' || savedLevel === 'low' ||
+              savedLevel === 'high' || savedLevel === 'max';
+            chosenThinkingLevel = valid ? savedLevel : 'low';
+          }
         }
       }
 
@@ -964,6 +973,7 @@ export default function PlayScreen({ playthroughId, onBack, onSignIn, onReportBu
           gentleDay: opts.usingGentleDay,
           conversationHistory: opts.historyForApi,
           aiModel: chosenModelId,
+          aiThinkingLevel: chosenThinkingLevel,
         }),
         signal: controller.signal,
       });

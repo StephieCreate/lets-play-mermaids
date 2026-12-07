@@ -26,6 +26,7 @@ export interface DevAssistantRequestBody {
   messages?: DevAssistantMessage[];
   attachedFiles?: DevAttachedFile[];
   aiModel?: string;
+  aiThinkingLevel?: 'none' | 'low' | 'medium' | 'high' | 'max';
 }
 
 export function isDevAssistantRequest(body: unknown): boolean {
@@ -136,6 +137,7 @@ async function rawDevChat(
   conversationMessages: DevAssistantMessage[],
   requestedModel?: string,
   signal?: AbortSignal,
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high' | 'max',
 ): Promise<{ text: string; error: string | null; status?: number }> {
   const lookupKey = requestedModel || provider;
   const model = PROVIDER_MODELS[lookupKey] ?? "gpt-4o";
@@ -239,6 +241,28 @@ async function rawDevChat(
     const providerName =
       provider === "deepseek" ? "DeepSeek" : provider === "openai" ? "OpenAI" : "Custom provider";
 
+    // Mirror callAI's DeepSeek effort contract: "medium" is mapped to "low"
+    // (DeepSeek silently upgrades "medium" to "high"), "none" disables
+    // thinking with reasoning_effort omitted, anything else enables thinking.
+    const devBody: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: systemPrompt },
+        ...conversationMessages,
+      ],
+      temperature: 0.7,
+      max_tokens: 16000,
+    };
+    const devEffort = reasoningEffort === "medium" ? "low" : reasoningEffort;
+    if (provider === "deepseek" && devEffort) {
+      if (devEffort === "none") {
+        devBody.thinking = { type: "disabled" };
+      } else {
+        devBody.thinking = { type: "enabled" };
+        devBody.reasoning_effort = devEffort;
+      }
+    }
+
     const { response, timedOut, networkError } = await fetchWithTimeout(
       endpoint,
       {
@@ -247,15 +271,7 @@ async function rawDevChat(
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: "system", content: systemPrompt },
-            ...conversationMessages,
-          ],
-          temperature: 0.7,
-          max_tokens: 16000,
-        }),
+        body: JSON.stringify(devBody),
       },
       signal,
     );
@@ -414,6 +430,7 @@ export async function handleDevAssistant(req: Request, body: DevAssistantRequest
       cleanMessages,
       body.aiModel,
       req.signal,
+      body.aiThinkingLevel,
     );
 
     if (providerError) {

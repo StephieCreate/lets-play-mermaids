@@ -3,9 +3,12 @@ import type { ReactNode } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 
+export type AiThinkingLevel = 'none' | 'low' | 'high' | 'max';
+
 export interface ActiveAiPreference {
   provider: string;
   model: string | null;
+  thinkingLevel: AiThinkingLevel | null;
 }
 
 interface AiPreferencesContextValue {
@@ -13,8 +16,13 @@ interface AiPreferencesContextValue {
   activePreference: ActiveAiPreference | null;
   /** True until the first Supabase fetch for the signed-in user resolves. */
   hydrated: boolean;
-  /** Persist a provider + model choice for the signed-in user (also refreshes the local cache). */
-  savePreference: (userId: string, provider: string, model: string | null) => Promise<void>;
+  /** Persist a provider + model + thinking level for the signed-in user (also refreshes the local cache). */
+  savePreference: (
+    userId: string,
+    provider: string,
+    model: string | null,
+    thinkingLevel?: AiThinkingLevel | null,
+  ) => Promise<void>;
 }
 
 const AiPreferencesContext = createContext<AiPreferencesContextValue | null>(null);
@@ -27,7 +35,15 @@ function readCache(): ActiveAiPreference | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ActiveAiPreference>;
     if (typeof parsed.provider !== 'string' || !parsed.provider) return null;
-    return { provider: parsed.provider, model: typeof parsed.model === 'string' ? parsed.model : null };
+    return {
+      provider: parsed.provider,
+      model: typeof parsed.model === 'string' ? parsed.model : null,
+      thinkingLevel:
+        parsed.thinkingLevel === 'none' || parsed.thinkingLevel === 'low' ||
+        parsed.thinkingLevel === 'high' || parsed.thinkingLevel === 'max'
+          ? parsed.thinkingLevel
+          : null,
+    };
   } catch {
     return null;
   }
@@ -64,7 +80,7 @@ export function AiPreferencesProvider({ children }: { children: ReactNode }) {
     (async () => {
       const { data, error } = await supabase
         .from('user_settings')
-        .select('ai_provider, ai_model')
+        .select('ai_provider, ai_model, ai_thinking_level')
         .eq('user_id', userId)
         .maybeSingle();
 
@@ -75,7 +91,20 @@ export function AiPreferencesProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (data && data.ai_provider) {
-        setPreference({ provider: data.ai_provider, model: data.ai_model ?? null });
+        // Legacy 'medium' is normalized to 'low': DeepSeek silently upgrades
+        // 'medium' to 'high' server-side, so it must never reach the API.
+        const savedLevel = data.ai_thinking_level as string | null;
+        const level: AiThinkingLevel | null =
+          savedLevel === 'none' || savedLevel === 'low' ||
+          savedLevel === 'high' || savedLevel === 'max'
+            ? savedLevel
+            : null;
+        const normalizedLevel = savedLevel === 'medium' ? 'low' : level;
+        setPreference({
+          provider: data.ai_provider,
+          model: data.ai_model ?? null,
+          thinkingLevel: normalizedLevel,
+        });
       }
       setHydrated(true);
     })();
@@ -86,14 +115,20 @@ export function AiPreferencesProvider({ children }: { children: ReactNode }) {
   }, [userId, setPreference]);
 
   const savePreference = useCallback(
-    async (prefUserId: string, provider: string, model: string | null) => {
-      const next = { provider, model };
+    async (
+      prefUserId: string,
+      provider: string,
+      model: string | null,
+      thinkingLevel: AiThinkingLevel | null = null,
+    ) => {
+      const next: ActiveAiPreference = { provider, model, thinkingLevel };
       setPreference(next);
       const { error } = await supabase.from('user_settings').upsert(
         {
           user_id: prefUserId,
           ai_provider: provider,
           ai_model: model,
+          ai_thinking_level: thinkingLevel,
         },
         { onConflict: 'user_id' },
       );
