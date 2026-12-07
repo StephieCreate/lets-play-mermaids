@@ -17,11 +17,7 @@ import { isDayStartAnchor } from "./gameMechanics.ts";
 export function buildSystemPrompt(
   req: NarrateRequest,
   ruleContents: Record<string, string>,
-  dailySaveLog: string,
   config: { kipActive: boolean; triadActive: boolean; triadTarget: string },
-  grottoRegistry: string,
-  grottoMap: string,
-  plotWishlistQueued: string,
   extras: { title: string; content: string; category: string }[],
   difficulty: { hardModeActive: boolean },
 ): string {
@@ -65,18 +61,12 @@ export function buildSystemPrompt(
     .filter((s) => s.length > 0)
     .join("\n\n");
 
-  const dailySaveLogSection = dailySaveLog
-    ? `## Daily Save Log\nThe player's running log of daily saves and session checkpoints:\n${dailySaveLog}`
-    : "";
-
-  const grottoRegistrySection = [
-    grottoRegistry.trim() ? `## Player Grotto Registry\nThe player's tracker of locations, NPCs, items, and discoveries they have encountered:\n${grottoRegistry}` : "",
-    grottoMap.trim() ? `### [GROTTO MAP & TRAVEL CHAINS]\n${grottoMap}` : ""
-  ].filter(s => s.trim().length > 0).join("\n\n");
-
-  const plotWishlistSection = plotWishlistQueued.trim()
-    ? `## Narrative Plot Wish List (Queued Only)\nThese are the plot threads and moments the player hopes to see unfold. Only queued items are included; completed items are intentionally omitted.\n${plotWishlistQueued}`
-    : "";
+  // MOVED: The Daily Save Log, Grotto Registry/Map, and Plot Wishlist are no
+  // longer injected here. They mutate mid-day (register updates, wishlist
+  // edits, save-log refreshes) and each mutation invalidated the ENTIRE cached
+  // system prefix (~24K tokens). They are now emitted every turn inside the
+  // Zone 2 user-message tail (buildDynamicUserTail) so messages[0] is 100%
+  // static and the DeepSeek prefix cache always hits.
 
   // Build narrative summaries section.
   // Current season is always included. Referenced older seasons are included
@@ -212,9 +202,6 @@ RESPONSE BUDGET (EVERY PROVIDER):
     difficultySection ? `<difficulty_modifiers>\n${difficultySection}\n</difficulty_modifiers>` : "",
     `<character_sheet>\n${characterSection}\n</character_sheet>`,
     `<configuration>\n${configSection}\n</configuration>`,
-    dailySaveLogSection ? `<daily_save_log>\n${dailySaveLogSection}\n</daily_save_log>` : "",
-    grottoRegistrySection ? `<grotto_registry>\n${grottoRegistrySection}\n</grotto_registry>` : "",
-    plotWishlistSection ? `<plot_wishlist>\n${plotWishlistSection}\n</plot_wishlist>` : "",
     extrasSection ? `<player_extras>\n${extrasSection}\n</player_extras>` : "",
     ADVANCED_PROSE_DIRECTIVE,
   ]
@@ -234,12 +221,18 @@ export function buildDynamicUserTail(
   summaryRules: string,
   current: { currentSeason: string | null; currentYear: number | null },
   gentleDay: boolean,
+  stateFiles: {
+    dailySaveLog: string;
+    grottoRegistry: string;
+    grottoMap: string;
+    plotWishlistQueued: string;
+  },
 ): string {
   // 1. Per-turn mode switch (WAITING COMMAND vs ACTIVE)
   const isWaiting = req.storyState["game_mode"] === "WAITING COMMAND";
 
   const turnMode = isWaiting
-    ? `<turn_mode>\n⛔ SYSTEM OVERRIDE: MAINTENANCE MODE ACTIVE (WAITING COMMAND).\nYou are in the Maintenance Window between days. You are strictly FORBIDDEN from writing live morning narrative, advancing into the next day, or printing a Stat Tracker.\n\nCRITICAL CONTEXT FIX: The <daily_save_log> in your system prompt may state it is "Morning". This means the morning is WAITING BEHIND THE GATE. Follow the exact [MANDATORY SYSTEM DIRECTIVE] attached to this turn (Nightly Halt weather prompt, Save Log, Summary, Register Update, or OOC GM Chat) and STOP.\n</turn_mode>`
+    ? `<turn_mode>\n⛔ SYSTEM OVERRIDE: MAINTENANCE MODE ACTIVE (WAITING COMMAND).\nYou are in the Maintenance Window between days. You are strictly FORBIDDEN from writing live morning narrative, advancing into the next day, or printing a Stat Tracker.\n\nCRITICAL CONTEXT FIX: The <daily_save_log> provided this turn may state it is "Morning". This means the morning is WAITING BEHIND THE GATE. Follow the exact [MANDATORY SYSTEM DIRECTIVE] attached to this turn (Nightly Halt weather prompt, Save Log, Summary, Register Update, or OOC GM Chat) and STOP.\n</turn_mode>`
     : `<turn_mode>\nSYSTEM ENGINE ACTIVE: You are in ACTIVE MODE. Proceed with storytelling.\n</turn_mode>`;
 
   // 2. Per-turn Gentle Day directive
@@ -327,9 +320,30 @@ export function buildDynamicUserTail(
     .filter(Boolean)
     .join("\n");
 
+  // 5. Day-frozen state files (Save Log, Registry/Map, Wishlist) — emitted
+  // here every turn so the system prefix stays byte-identical even when the
+  // player updates the log, register, or wishlist mid-day.
+  const dailySaveLogSection = stateFiles.dailySaveLog
+    ? `## Daily Save Log\nThe player's running log of daily saves and session checkpoints:\n${stateFiles.dailySaveLog}`
+    : "";
+
+  const grottoRegistrySection = [
+    stateFiles.grottoRegistry.trim()
+      ? `## Player Grotto Registry\nThe player's tracker of locations, NPCs, items, and discoveries they have encountered:\n${stateFiles.grottoRegistry}`
+      : "",
+    stateFiles.grottoMap.trim() ? `### [GROTTO MAP & TRAVEL CHAINS]\n${stateFiles.grottoMap}` : "",
+  ].filter((s) => s.trim().length > 0).join("\n\n");
+
+  const plotWishlistSection = stateFiles.plotWishlistQueued.trim()
+    ? `## Narrative Plot Wish List (Queued Only)\nThese are the plot threads and moments the player hopes to see unfold. Only queued items are included; completed items are intentionally omitted.\n${stateFiles.plotWishlistQueued}`
+    : "";
+
   const tailBlocks = [
     gentleDaySection ? `<difficulty_modifiers>\n${gentleDaySection}\n</difficulty_modifiers>` : "",
     narrativeSummariesSection ? `<narrative_summaries>\n${narrativeSummariesSection}\n</narrative_summaries>` : "",
+    dailySaveLogSection ? `<daily_save_log>\n${dailySaveLogSection}\n</daily_save_log>` : "",
+    grottoRegistrySection ? `<grotto_registry>\n${grottoRegistrySection}\n</grotto_registry>` : "",
+    plotWishlistSection ? `<plot_wishlist>\n${plotWishlistSection}\n</plot_wishlist>` : "",
     `<current_story_state>\n${storyStateSection}\n</current_story_state>`,
     turnMode,
   ]

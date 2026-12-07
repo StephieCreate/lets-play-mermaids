@@ -391,26 +391,33 @@ Deno.serve(async (req: Request) => {
     const dynamicTurnTail = getDynamicTurnRules(rawRuleContents, pruningCtx);
 
     // ---- Section 7. Build prompts and call the AI ----
+    // messages[0] is 100% static per day: only day-frozen rules, profiles,
+    // formatting contracts, and static anti-drift rails. The Daily Save Log,
+    // Grotto Registry/Map, and Plot Wishlist live in the per-turn user tail
+    // below because the player edits them mid-day (each edit previously
+    // invalidated the entire ~24K cached system prefix).
     const systemPrompt = buildSystemPrompt(
       effectiveReq,
       ruleContents,
-      dailySaveLog,
       { kipActive, triadActive, triadTarget },
-      grottoRegistry,
-      grottoMap,
-      plotWishlistQueued,
       activeExtras,
       { hardModeActive },
     );
 
     // Per-turn (cache-breaking) context — turn mode, Gentle Day, keyword-selected
-    // summaries, live stats — goes ONLY into the outgoing user message tail.
+    // summaries, state files, live stats — goes ONLY into the outgoing user message tail.
     const perTurnTail = buildDynamicUserTail(
       effectiveReq,
       summariesToInclude,
       narrativeSummaryRules,
       { currentSeason, currentYear },
       Boolean(body.gentleDay),
+      {
+        dailySaveLog,
+        grottoRegistry,
+        grottoMap,
+        plotWishlistQueued,
+      },
     );
 
     // === [SEARCH: DEEPSEEK FLASH TUNING HOOK] ===
@@ -477,6 +484,22 @@ Deno.serve(async (req: Request) => {
 
     // ---- Section 8. Post-process the narration ----
     const data = await aiResponse!.json();
+
+    // DeepSeek prefix-cache telemetry: track hit/miss so prefix drift is visible
+    // in the edge function logs immediately after deploy.
+    if (activeKey.provider === "deepseek") {
+      const usage = (data.usage ?? {}) as Record<string, unknown>;
+      const promptTokens = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : 0;
+      const cacheHit = typeof usage.prompt_cache_hit_tokens === "number" ? usage.prompt_cache_hit_tokens : null;
+      const cacheMiss = typeof usage.prompt_cache_miss_tokens === "number" ? usage.prompt_cache_miss_tokens : null;
+      const completionTokens = typeof usage.completion_tokens === "number" ? usage.completion_tokens : 0;
+      const systemChars = systemPrompt.length;
+      const historyChars = conversationMessages.reduce((sum, m) => sum + m.content.length, 0);
+      console.log(
+        `[deepseek-cache] prompt=${promptTokens} | cache_hit=${cacheHit ?? "n/a"} | cache_miss=${cacheMiss ?? "n/a"} | completion=${completionTokens} | systemChars=${systemChars} | historyChars=${historyChars}`,
+      );
+    }
+
     const rawNarration: string = extractNarration(activeKey.provider, data).replace(SCENE_ANALYSIS_PATTERN, "").trim();
     const isDocumentTurn = isSaveTurn || isSummaryTurn || isRegisterUpdateTurn;
     const anatomyClean = isDocumentTurn ? rawNarration : enforceAquaticAnatomy(rawNarration);
