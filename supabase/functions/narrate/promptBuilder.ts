@@ -20,6 +20,15 @@ export function buildSystemPrompt(
   config: { kipActive: boolean; triadActive: boolean; triadTarget: string },
   extras: { title: string; content: string; category: string }[],
   difficulty: { hardModeActive: boolean },
+  summaries: NarrativeSummaryRow[],
+  summaryRules: string,
+  current: { currentSeason: string | null; currentYear: number | null },
+  stateFiles: {
+    dailySaveLog: string;
+    grottoRegistry: string;
+    grottoMap: string;
+    plotWishlistQueued: string;
+  },
 ): string {
   const coreRulesText = CORE_RULE_SLUGS
     .map((slug) => {
@@ -193,6 +202,55 @@ RESPONSE BUDGET (EVERY PROVIDER):
 - Do NOT begin a new action, question, or cliffhanger you cannot fully resolve within this same turn.
 </output_formatting>`;
 
+  // ---- DAY-STATIC STATE BLOCKS (bottom of messages[0], fixed order) ----
+  // These four files only change at a day boundary (Proceed / Sleep), so they
+  // live at the BOTTOM of the system prompt where DeepSeek caches them for the
+  // whole day. Keeping them on the per-turn user tail re-billed ~28K+ tokens
+  // as a cache miss every single turn. Order is fixed and deterministic:
+  // 1. Narrative Summaries  2. Grotto Registry + Map  3. Plot Wishlist  4. Daily Save Log.
+  // Summary day-chunk rescue reads the day-frozen Save Log (NOT live player
+  // input) so this block stays byte-identical for every turn within a day.
+
+  const summariesWithContent = summaries.filter((s) => s.content.trim().length > 0);
+  const narrativeSummariesSection = [
+    summaryRules.trim()
+      ? `## Narrative Summaries Rules\nFollow these rules when reading and applying the narrative summaries below:\n${summaryRules}`
+      : "",
+    summariesWithContent.length > 0
+      ? `## Narrative Summaries\nThe following seasonal summaries provide story context. ${
+          current.currentSeason && current.currentYear
+            ? `The current season is ${SEASON_LABELS[current.currentSeason] ?? current.currentSeason}, Year ${current.currentYear}.`
+            : ""
+        } Always include the current season's summary. Older seasons are provided because the current day's save log references them.\n\n${
+          summariesWithContent
+            .map((s) => `### ${SEASON_LABELS[s.season] ?? s.season}, Year ${s.year}\n${extractRecentDaysTopDown(s.content, stateFiles.dailySaveLog, 7)}`)
+            .join("\n\n")
+      }`
+      : "",
+  ].filter((s) => s.trim().length > 0).join("\n\n");
+
+  const grottoRegistrySection = [
+    stateFiles.grottoRegistry.trim()
+      ? `## Player Grotto Registry\nThe player's tracker of locations, NPCs, items, and discoveries they have encountered:\n${stateFiles.grottoRegistry}`
+      : "",
+    stateFiles.grottoMap.trim() ? `### [GROTTO MAP & TRAVEL CHAINS]\n${stateFiles.grottoMap}` : "",
+  ].filter((s) => s.trim().length > 0).join("\n\n");
+
+  const plotWishlistSection = stateFiles.plotWishlistQueued.trim()
+    ? `## Narrative Plot Wish List (Queued Only)\nThese are the plot threads and moments the player hopes to see unfold. Only queued items are included; completed items are intentionally omitted.\n${stateFiles.plotWishlistQueued}`
+    : "";
+
+  const dailySaveLogSection = stateFiles.dailySaveLog
+    ? `## Daily Save Log\nThe player's running log of daily saves and session checkpoints:\n${stateFiles.dailySaveLog}`
+    : "";
+
+  const dayStaticBlocks = [
+    narrativeSummariesSection ? `<narrative_summaries>\n${narrativeSummariesSection}\n</narrative_summaries>` : "",
+    grottoRegistrySection ? `<grotto_registry>\n${grottoRegistrySection}\n</grotto_registry>` : "",
+    plotWishlistSection ? `<plot_wishlist>\n${plotWishlistSection}\n</plot_wishlist>` : "",
+    dailySaveLogSection ? `<daily_save_log>\n${dailySaveLogSection}\n</daily_save_log>` : "",
+  ].filter((s) => s.trim().length > 0).join("\n\n");
+
   return [
     systemDirective,
     outputStructureProtocol,
@@ -204,29 +262,22 @@ RESPONSE BUDGET (EVERY PROVIDER):
     `<configuration>\n${configSection}\n</configuration>`,
     extrasSection ? `<player_extras>\n${extrasSection}\n</player_extras>` : "",
     ADVANCED_PROSE_DIRECTIVE,
+    dayStaticBlocks,
   ]
     .filter((s) => s.trim().length > 0)
     .join("\n\n");
 }
 
 /**
- * ZONE 2 PER-TURN TAIL: everything in this block mutates every turn (turn mode,
- * Gentle Day, keyword-selected narrative summaries, live stats) so it is appended
- * ONLY to the outgoing user message — never to the systemPrompt, and never saved
- * into DB chat history — keeping the cached prefix byte-identical within a day.
+ * ZONE 2 PER-TURN TAIL: ULTRA-LEAN — only truly per-turn data lives here
+ * (turn mode, Gentle Day, live stats). All day-static files (Narrative
+ * Summaries, Grotto Registry/Map, Plot Wishlist, Daily Save Log) moved to the
+ * bottom of messages[0] in buildSystemPrompt so DeepSeek caches them all day
+ * instead of re-billing ~28K+ tokens as a cache miss every turn.
  */
 export function buildDynamicUserTail(
   req: NarrateRequest,
-  summaries: NarrativeSummaryRow[],
-  summaryRules: string,
-  current: { currentSeason: string | null; currentYear: number | null },
   gentleDay: boolean,
-  stateFiles: {
-    dailySaveLog: string;
-    grottoRegistry: string;
-    grottoMap: string;
-    plotWishlistQueued: string;
-  },
 ): string {
   // 1. Per-turn mode switch (WAITING COMMAND vs ACTIVE)
   const isWaiting = req.storyState["game_mode"] === "WAITING COMMAND";
@@ -240,26 +291,7 @@ export function buildDynamicUserTail(
     ? `## Gentle Day (This Turn Only)\nThe player has requested a GENTLE DAY for this turn only. Temporarily soften the environmental tension and scale back immediate danger. Be kinder, offer a lucky break, and let this moment breathe without punishment. This is a one-turn reprieve — resume normal difficulty next turn unless the player requests otherwise.`
     : "";
 
-  // 3. Keyword-selected narrative summaries (re-sliced by live player input every turn)
-  const summariesWithContent = summaries.filter((s) => s.content.trim().length > 0);
-  const narrativeSummariesSection = [
-    summaryRules.trim()
-      ? `## Narrative Summaries Rules\nFollow these rules when reading and applying the narrative summaries below:\n${summaryRules}`
-      : "",
-    summariesWithContent.length > 0
-      ? `## Narrative Summaries\nThe following seasonal summaries provide story context. ${
-          current.currentSeason && current.currentYear
-            ? `The current season is ${SEASON_LABELS[current.currentSeason] ?? current.currentSeason}, Year ${current.currentYear}.`
-            : ""
-        } Always include the current season's summary. Older seasons are provided because the current scene references them.\n\n${
-          summariesWithContent
-            .map((s) => `### ${SEASON_LABELS[s.season] ?? s.season}, Year ${s.year}\n${extractRecentDaysTopDown(s.content, req.playerInput, 7)}`)
-            .join("\n\n")
-      }`
-      : "",
-  ].filter((s) => s.trim().length > 0).join("\n\n");
-
-  // 4. Live story state (Authoritative Backend Math Sheet — Zone 2 cache-safe)
+  // 3. Live story state (Authoritative Backend Math Sheet — Zone 2 cache-safe)
   const curStm = Math.max(0, (req.storyState["stamina"] as number) ?? 10);
   const maxStm = (req.storyState["max_stamina"] as number) ?? 10;
   const curHp = Math.max(0, (req.storyState["hp"] as number) ?? 10);
@@ -320,30 +352,8 @@ export function buildDynamicUserTail(
     .filter(Boolean)
     .join("\n");
 
-  // 5. Day-frozen state files (Save Log, Registry/Map, Wishlist) — emitted
-  // here every turn so the system prefix stays byte-identical even when the
-  // player updates the log, register, or wishlist mid-day.
-  const dailySaveLogSection = stateFiles.dailySaveLog
-    ? `## Daily Save Log\nThe player's running log of daily saves and session checkpoints:\n${stateFiles.dailySaveLog}`
-    : "";
-
-  const grottoRegistrySection = [
-    stateFiles.grottoRegistry.trim()
-      ? `## Player Grotto Registry\nThe player's tracker of locations, NPCs, items, and discoveries they have encountered:\n${stateFiles.grottoRegistry}`
-      : "",
-    stateFiles.grottoMap.trim() ? `### [GROTTO MAP & TRAVEL CHAINS]\n${stateFiles.grottoMap}` : "",
-  ].filter((s) => s.trim().length > 0).join("\n\n");
-
-  const plotWishlistSection = stateFiles.plotWishlistQueued.trim()
-    ? `## Narrative Plot Wish List (Queued Only)\nThese are the plot threads and moments the player hopes to see unfold. Only queued items are included; completed items are intentionally omitted.\n${stateFiles.plotWishlistQueued}`
-    : "";
-
   const tailBlocks = [
     gentleDaySection ? `<difficulty_modifiers>\n${gentleDaySection}\n</difficulty_modifiers>` : "",
-    narrativeSummariesSection ? `<narrative_summaries>\n${narrativeSummariesSection}\n</narrative_summaries>` : "",
-    dailySaveLogSection ? `<daily_save_log>\n${dailySaveLogSection}\n</daily_save_log>` : "",
-    grottoRegistrySection ? `<grotto_registry>\n${grottoRegistrySection}\n</grotto_registry>` : "",
-    plotWishlistSection ? `<plot_wishlist>\n${plotWishlistSection}\n</plot_wishlist>` : "",
     `<current_story_state>\n${storyStateSection}\n</current_story_state>`,
     turnMode,
   ]

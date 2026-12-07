@@ -106,7 +106,13 @@ export async function callAI(
   requestedModel?: string,
   signal?: AbortSignal,
   reasoningEffort?: "none" | "low" | "medium" | "high" | "max",
-): Promise<{ response: Response | null; providerError: string | null; providerStatus?: number }> {
+): Promise<{
+  response: Response | null;
+  providerError: string | null;
+  providerStatus?: number;
+  sentThinking?: { type: string };
+  sentReasoningEffort?: string;
+}> {
   // Use the specific model requested by the UI, or fallback to the provider's default
   const lookupKey = requestedModel || provider;
   const model = PROVIDER_MODELS[lookupKey] ?? "gpt-4o";
@@ -260,21 +266,32 @@ export async function callAI(
   };
 
   // === [SEARCH: DEEPSEEK REASONING EFFORT] ===
-  // Flash uses its explicit flashTuning effort; DeepSeek V4 Pro falls back to DEEPSEEK_PRO_DEFAULT_REASONING.
-  // "medium" is mapped to "low": DeepSeek silently upgrades "medium" to "high" server-side.
+  // Flash uses its explicit flashTuning effort; DeepSeek V4 Pro ALWAYS gets an
+  // explicit effort (falling back to DEEPSEEK_PRO_DEFAULT_REASONING) because an
+  // omitted reasoning_effort makes DeepSeek default to "high" (9K+ reasoning
+  // token spikes). "medium" and null/undefined are normalized to "low":
+  // DeepSeek silently upgrades "medium" to "high" server-side.
+  const isProModel = model.toLowerCase().includes("pro");
   const requestedEffort = reasoningEffort === "medium" ? "low" : reasoningEffort;
   const effectiveReasoningEffort =
     provider === "deepseek"
-      ? (requestedEffort ?? (model.toLowerCase().includes("pro") ? DEEPSEEK_PRO_DEFAULT_REASONING : undefined))
+      ? isProModel
+        ? (requestedEffort ?? DEEPSEEK_PRO_DEFAULT_REASONING ?? "low")
+        : requestedEffort
       : undefined;
 
+  let sentThinking: { type: string } | undefined;
+  let sentReasoningEffort: string | undefined;
   if (provider === "deepseek" && effectiveReasoningEffort) {
     if (effectiveReasoningEffort === "none") {
       payload.thinking = { type: "disabled" };
+      sentThinking = { type: "disabled" };
       // reasoning_effort is intentionally omitted when thinking is disabled
     } else {
       payload.thinking = { type: "enabled" };
       payload.reasoning_effort = effectiveReasoningEffort;
+      sentThinking = { type: "enabled" };
+      sentReasoningEffort = effectiveReasoningEffort;
     }
   }
 
@@ -315,7 +332,7 @@ export async function callAI(
     };
   }
 
-  return { response, providerError: null };
+  return { response, providerError: null, sentThinking, sentReasoningEffort };
 }
 
 /**

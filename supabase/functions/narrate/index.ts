@@ -391,27 +391,21 @@ Deno.serve(async (req: Request) => {
     const dynamicTurnTail = getDynamicTurnRules(rawRuleContents, pruningCtx);
 
     // ---- Section 7. Build prompts and call the AI ----
-    // messages[0] is 100% static per day: only day-frozen rules, profiles,
-    // formatting contracts, and static anti-drift rails. The Daily Save Log,
-    // Grotto Registry/Map, and Plot Wishlist live in the per-turn user tail
-    // below because the player edits them mid-day (each edit previously
-    // invalidated the entire ~24K cached system prefix).
+    // messages[0] = static top (rules/profiles/formatting) + day-static bottom
+    // (Narrative Summaries, Grotto Registry/Map, Plot Wishlist, Daily Save Log —
+    // fixed deterministic order). These four files only change at a day
+    // boundary, so caching them in the system prompt avoids re-billing ~28K+
+    // tokens per turn. Only the ultra-lean per-turn tail rides on the user
+    // message (turn mode, Gentle Day, live stats).
     const systemPrompt = buildSystemPrompt(
       effectiveReq,
       ruleContents,
       { kipActive, triadActive, triadTarget },
       activeExtras,
       { hardModeActive },
-    );
-
-    // Per-turn (cache-breaking) context — turn mode, Gentle Day, keyword-selected
-    // summaries, state files, live stats — goes ONLY into the outgoing user message tail.
-    const perTurnTail = buildDynamicUserTail(
-      effectiveReq,
       summariesToInclude,
       narrativeSummaryRules,
       { currentSeason, currentYear },
-      Boolean(body.gentleDay),
       {
         dailySaveLog,
         grottoRegistry,
@@ -419,6 +413,9 @@ Deno.serve(async (req: Request) => {
         plotWishlistQueued,
       },
     );
+
+    // Ultra-lean per-turn tail: turn mode, Gentle Day, live stats only.
+    const perTurnTail = buildDynamicUserTail(effectiveReq, Boolean(body.gentleDay));
 
     // === [SEARCH: DEEPSEEK FLASH TUNING HOOK] ===
     // Fires ONLY when deepseek-flash is active; appended to userPrompt (not systemPrompt)
@@ -450,7 +447,7 @@ Deno.serve(async (req: Request) => {
       userPrompt,
     );
 
-    const { response: aiResponse, providerError, providerStatus } = await callAI(
+    const { response: aiResponse, providerError, providerStatus, sentThinking, sentReasoningEffort } = await callAI(
       activeKey.provider,
       activeKey.api_key,
       activeKey.base_url,
@@ -489,14 +486,16 @@ Deno.serve(async (req: Request) => {
     // in the edge function logs immediately after deploy.
     if (activeKey.provider === "deepseek") {
       const usage = (data.usage ?? {}) as Record<string, unknown>;
+      const details = (usage.completion_tokens_details ?? {}) as Record<string, unknown>;
       const promptTokens = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : 0;
       const cacheHit = typeof usage.prompt_cache_hit_tokens === "number" ? usage.prompt_cache_hit_tokens : null;
       const cacheMiss = typeof usage.prompt_cache_miss_tokens === "number" ? usage.prompt_cache_miss_tokens : null;
       const completionTokens = typeof usage.completion_tokens === "number" ? usage.completion_tokens : 0;
+      const reasoningTokens = typeof details.reasoning_tokens === "number" ? details.reasoning_tokens : null;
       const systemChars = systemPrompt.length;
-      const historyChars = conversationMessages.reduce((sum, m) => sum + m.content.length, 0);
+      const tailChars = perTurnTail.length;
       console.log(
-        `[deepseek-cache] prompt=${promptTokens} | cache_hit=${cacheHit ?? "n/a"} | cache_miss=${cacheMiss ?? "n/a"} | completion=${completionTokens} | systemChars=${systemChars} | historyChars=${historyChars}`,
+        `[deepseek-cache] prompt=${promptTokens} | cache_hit=${cacheHit ?? "n/a"} | cache_miss=${cacheMiss ?? "n/a"} | completion=${completionTokens} | reasoning_tokens=${reasoningTokens ?? "n/a"} | system_prompt_chars=${systemChars} | dynamic_tail_chars=${tailChars} | thinking=${JSON.stringify(sentThinking ?? "(none)")} | reasoning_effort=${JSON.stringify(sentReasoningEffort ?? "(none)")}`,
       );
     }
 
