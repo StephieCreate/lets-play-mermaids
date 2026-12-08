@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Eraser, Loader2, Send, Square, Trash2, X } from 'lucide-react';
 import { useAiPreferences } from '@/context/AiPreferencesContext';
 import { useChatScrollBottom } from '@/hooks/useChatScrollBottom';
@@ -77,8 +77,6 @@ interface SavedChatRow {
   role: 'user' | 'assistant';
   content: string;
 }
-
-type NullableAbortController = AbortController | null;
 
 const MAX_CHAT_FILES_BYTES = 8_000_000;
 const MAX_SAVED_MESSAGES = 200;
@@ -181,7 +179,7 @@ export default function DevChatTab({
     disabled: chatHistoryLoading,
   });
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const abortControllerRef = useRef<NullableAbortController>(null);
+  const abortControllerRef = useRef<AbortController null |>(null);
 
   const attachedTokens = useMemo(
     () => estimateTokens(attachedFiles.map((f) => f.content).join('\n')),
@@ -537,7 +535,7 @@ export default function DevChatTab({
                   </p>
                 ) : (
                   <div className={`min-w-0 break-words ${fontFamilyClass}`} style={{ fontSize: fontPx }}>
-                    {createElement(MarkdownChat, { content: message.content })}
+                    <MarkdownChat content="{message.content}"/>
                   </div>
                 )}
               </div>
