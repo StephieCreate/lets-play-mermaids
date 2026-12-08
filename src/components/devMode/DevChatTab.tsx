@@ -179,7 +179,7 @@ export default function DevChatTab({
     disabled: chatHistoryLoading,
   });
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const abortControllerRef = useRef<AbortController null |>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const attachedTokens = useMemo(
     () => estimateTokens(attachedFiles.map((f) => f.content).join('\n')),
@@ -535,7 +535,7 @@ export default function DevChatTab({
                   </p>
                 ) : (
                   <div className={`min-w-0 break-words ${fontFamilyClass}`} style={{ fontSize: fontPx }}>
-                    <MarkdownChat content="{message.content}"/>
+                    <MarkdownChat content={message.content}/>
                   </div>
                 )}
               </div>

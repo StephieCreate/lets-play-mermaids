@@ -32,7 +32,7 @@ export default function DevModeStudio({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attachedIds, setAttachedIds] = useState<Set<string>>(new Set());
-  const [cartridge, setCartridge] = useState<CartridgeSnapshot null |>(null);
+  const [cartridge, setCartridge] = useState<CartridgeSnapshot | null>(null);
   const [baseline] = useState<Record<string, string>>(() => loadBaseline());
   const [pendingAuditPrompt, setPendingAuditPrompt] = useState<string | null>(null);
 
@@ -202,17 +202,30 @@ export default function DevModeStudio({
       )}
 
       {!loading && !loadError && studioTab === 'tools' && (
-        <DevRuleToolsTab attachedIds="{attachedIds}" files="{files}" onOpenChat="{()" setAttachedIds="{setAttachedIds}" userId="{userId}"> setStudioTab('chat')}
+        <DevRuleToolsTab
+          attachedIds={attachedIds}
+          files={files}
+          onOpenChat={() => setStudioTab('chat')}
+          setAttachedIds={setAttachedIds}
+          userId={userId}
           onFilePatched={handleFilePatched}
         />
       )}
 
       {!loading && !loadError && studioTab === 'scanner' && (
-        <DevScannerTab baseline="{baseline}" cartridge="{cartridge}" files="{files}" onSendAudit="{handleSendAudit}"/>
+        <DevScannerTab
+          baseline={baseline}
+          cartridge={cartridge}
+          files={files}
+          onSendAudit={handleSendAudit}
+        />
       )}
 
       {!loading && !loadError && studioTab === 'chat' && (
-        <DevChatTab attachedFiles="{attachedFiles}" onOpenFiles="{()" userId="{userId}"> setStudioTab('tools')}
+        <DevChatTab
+          attachedFiles={attachedFiles}
+          onOpenFiles={() => setStudioTab('tools')}
+          userId={userId}
           pendingPrompt={pendingAuditPrompt}
           onConsumePendingPrompt={clearPendingAuditPrompt}
         />

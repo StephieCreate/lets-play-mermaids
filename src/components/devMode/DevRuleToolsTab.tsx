@@ -133,7 +133,7 @@ export default function DevRuleToolsTab({
   onFilePatched,
 }: DevRuleToolsTabProps) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
-  const [peekFile, setPeekFile] = useState<DevFile null |>(null);
+  const [peekFile, setPeekFile] = useState<DevFile | null>(null);
   const [peekCopied, setPeekCopied] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -143,7 +143,7 @@ export default function DevRuleToolsTab({
   const [savingSection, setSavingSection] = useState(false);
   const [sectionError, setSectionError] = useState<string | null>(null);
   const [copiedHitKey, setCopiedHitKey] = useState<string | null>(null);
-  const [savedBanner, setSavedBanner] = useState<SavedSectionBanner null |>(null);
+  const [savedBanner, setSavedBanner] = useState<SavedSectionBanner | null>(null);
   const [copiedBanner, setCopiedBanner] = useState(false);
 
   const attachedFiles = useMemo(() => files.filter((f) => attachedIds.has(f.id)), [files, attachedIds]);
@@ -397,7 +397,11 @@ export default function DevRuleToolsTab({
                       className="flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left"
                       aria-expanded={isOpen}
                     >
-                      <ChevronDown ${ '' '-rotate-90' : ? className="{`h-4" duration-200 isOpen shrink-0 text-abyss-300/80 transition-transform w-4 }`}/>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 text-abyss-300/80 transition-transform duration-200 ${
+                          isOpen ? '' : '-rotate-90'
+                        }`}
+                      />
                       <span className="truncate text-xs font-semibold uppercase tracking-[0.14em] text-pearl">
                         {group.label}
                       </span>
