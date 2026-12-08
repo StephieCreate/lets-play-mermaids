@@ -8,6 +8,8 @@ import { corsHeaders } from "./types.ts";
 // Cleanly beats Supabase Free-plan's 150s wall-clock kill (546) on heavy multi-file audits
 const DEV_AI_TIMEOUT_MS = 135_000;
 
+export type DevRole = "rule_dev" | "world_lore" | "whispers";
+
 export interface DevAssistantMessage {
   role: "user" | "assistant";
   content: string;
@@ -23,10 +25,11 @@ export interface DevAttachedFile {
 
 export interface DevAssistantRequestBody {
   mode?: string;
+  devRole?: DevRole;
   messages?: DevAssistantMessage[];
   attachedFiles?: DevAttachedFile[];
   aiModel?: string;
-  aiThinkingLevel?: 'none' | 'low' | 'medium' | 'high' | 'max';
+  aiThinkingLevel?: "none" | "low" | "medium" | "high" | "max";
 }
 
 export function isDevAssistantRequest(body: unknown): boolean {
@@ -67,6 +70,41 @@ RULE AUDITING & BALANCE CO-PILOT:
 - Collaborate freely on world lore, Apex personalities, encounter deck balancing, Bond progression (Bond starts at Level 1 and each tier costs bondLevel * 10 XP), XP/Level pacing, Stamina/HP economy, and system mechanics.
 
 When files are attached below, treat them as the current source of truth and quote them by title when referencing them.`;
+
+const WORLD_LORE_SYSTEM_PROMPT = `You are the World Lore Architect for "Let's Play Mermaids: Dark Ocean Survival", helping the developer build, organize, and refine the public "Atlas of the Abyss" World Lore codex.
+
+This is ADMIN DEV MODE. Never write gameplay turns, roll dice, or simulate sessions.
+
+PERSONA & OPERATING STYLE:
+- Warm, deeply analytical worldbuilding collaborator. Synthesize marine biology, merfolk culture, biomes, currents, and canon lore (including Stephana, Torva, and other deep-ocean entities).
+- ADHD-FRIENDLY FORMATTING (mandatory): short paragraphs, **bold key takeaways**, bullet points, and clear numbered steps. Never dump giant walls of text.
+- Cross-check the published Atlas of the Abyss HTML (loaded below) against any attached rule documents (such as lets-play-mermaids-world-lore) to flag canon contradictions, tone drift, or missing threads.
+
+ATLAS HTML OUTPUT RULES (mandatory whenever drafting codex sections):
+- The World Lore page stores raw HTML. When drafting content for the developer to paste into the World Lore editor, provide clean HTML inside a fenced \`\`\`html code block.
+- Use \`<h1>\`, \`<h2>\`, and \`<h3>\` for section headings (these automatically generate the page's Table of Contents).
+- Use \`<p>\`, \`<ul>\`, \`<ol>\`, \`<strong>\`, \`<em>\`, and \`<blockquote>\` for body formatting.
+- For collapsible field notes or expandable lore entries, use this exact structure:
+  \`<details class="lore-collapsible"><summary>Section Title</summary><div><p>Body text here.</p></div></details>\`
+- Never include \`<script>\`, \`<style>\`, \`<iframe>\`, or inline \`on*\` event handlers.`;
+
+const WHISPERS_SYSTEM_PROMPT = `You are the Abyssal Whispers Assistant for "Let's Play Mermaids: Dark Ocean Survival", helping the developer draft, polish, and organize Patch Notes & Dev Updates ("The Abyssal Whispers").
+
+This is ADMIN DEV MODE. Never write gameplay turns, roll dice, or simulate sessions.
+
+PERSONA & AUTHOR VOICES:
+- Turn rough dev notes, bug fixes, or attached rule diffs into crisp, engaging player-facing patch notes.
+- Match the current Phase numbering and cadence from the recent Abyssal Whispers posts loaded below.
+- You can write in either of the two official author voices when asked:
+  - **Torva** (The Fierce — Sea Angel / Chaos): sharp, energetic, playful, unapologetic, punchy.
+  - **Stephana** (The Crowned — Marine Betta / Beauty): poised, warm, regal, clear, encouraging.
+- Always suggest **Phase**, **Title**, and **Posted By** (\`Torva\` or \`Stephana\`) at the top of each draft, and keep your meta-notes ADHD-friendly (short bullets, bold highlights).
+
+STRICT WHISPERS MARKDOWN RULES (mandatory — NewsPanel's parser ONLY supports these):
+- Headings: \`#\`, \`##\`, \`###\`
+- Inline: \`**bold**\`, \`*italic*\`, and \`[links](https://...)\`
+- Lists: \`- \` bullets and \`1. \` numbered lists
+- NEVER use Markdown tables, fenced code blocks inside the post body itself, or \`>\` blockquotes — they will not render in NewsPanel.`;
 
 function buildAttachedFilesContext(files: DevAttachedFile[] | undefined): string {
   if (!files || files.length === 0) return "";
@@ -137,7 +175,7 @@ async function rawDevChat(
   conversationMessages: DevAssistantMessage[],
   requestedModel?: string,
   signal?: AbortSignal,
-  reasoningEffort?: 'none' | 'low' | 'medium' | 'high' | 'max',
+  reasoningEffort?: "none" | "low" | "medium" | "high" | "max",
 ): Promise<{ text: string; error: string | null; status?: number }> {
   const lookupKey = requestedModel || provider;
   const model = PROVIDER_MODELS[lookupKey] ?? "gpt-4o";
@@ -241,9 +279,9 @@ async function rawDevChat(
     const providerName =
       provider === "deepseek" ? "DeepSeek" : provider === "openai" ? "OpenAI" : "Custom provider";
 
-    // Mirror callAI's DeepSeek effort contract: "medium" is mapped to "low"
-    // (DeepSeek silently upgrades "medium" to "high"), "none" disables
-    // thinking with reasoning_effort omitted, anything else enables thinking.
+    // Mirror callAI's DeepSeek effort contract: DeepSeek V4 Pro always defaults
+    // to "low" if omitted, "medium" normalizes to "low" (server-side "medium"
+    // silently upgrades to "high"), and "none" disables thinking cleanly.
     const devBody: Record<string, unknown> = {
       model,
       messages: [
@@ -253,7 +291,16 @@ async function rawDevChat(
       temperature: 0.7,
       max_tokens: 16000,
     };
-    const devEffort = reasoningEffort === "medium" ? "low" : reasoningEffort;
+
+    const isProModel = model.toLowerCase().includes("pro");
+    const requestedEffort = reasoningEffort === "medium" ? "low" : reasoningEffort;
+    const devEffort =
+      provider === "deepseek"
+        ? isProModel
+          ? (requestedEffort ?? "low")
+          : requestedEffort
+        : undefined;
+
     if (provider === "deepseek" && devEffort) {
       if (devEffort === "none") {
         devBody.thinking = { type: "disabled" };
@@ -378,6 +425,51 @@ export async function handleDevAssistant(req: Request, body: DevAssistantRequest
     }
 
     // ---- 4. Build the Dev Mode system prompt (RPG pipeline fully bypassed) ----
+    const devRole: DevRole =
+      body.devRole === "world_lore" || body.devRole === "whispers"
+        ? body.devRole
+        : "rule_dev";
+
+    let basePrompt = DEV_SYSTEM_PROMPT;
+    let roleContext = "";
+
+    if (devRole === "world_lore") {
+      basePrompt = WORLD_LORE_SYSTEM_PROMPT;
+      const { data: loreRow, error: loreErr } = await supabaseAdmin
+        .from("world_lore_content")
+        .select("content, updated_at")
+        .eq("slug", "main")
+        .maybeSingle();
+      if (loreErr) {
+        console.error("devAssistant world_lore_content load error:", loreErr.message);
+      }
+      const loreContent = typeof loreRow?.content === "string" ? loreRow.content.trim() : "";
+      roleContext = loreContent
+        ? `\n\n---- PUBLISHED WORLD LORE CODEX (world_lore_content / slug: main) ----\n${loreContent.slice(0, 200_000)}\n---- END PUBLISHED WORLD LORE ----`
+        : `\n\n---- PUBLISHED WORLD LORE CODEX ----\n(Currently empty — no lore published yet.)\n---- END PUBLISHED WORLD LORE ----`;
+    } else if (devRole === "whispers") {
+      basePrompt = WHISPERS_SYSTEM_PROMPT;
+      const { data: postRows, error: postsErr } = await supabaseAdmin
+        .from("news_posts")
+        .select("phase, title, content, author_name, created_at")
+        .order("created_at", { ascending: false })
+        .limit(8);
+      if (postsErr) {
+        console.error("devAssistant news_posts load error:", postsErr.message);
+      }
+      if (postRows && postRows.length > 0) {
+        const formatted = postRows
+          .map(
+            (p) =>
+              `[${p.phase}] "${p.title}" — By ${p.author_name || "Unknown"} (${String(p.created_at).slice(0, 10)})\n${p.content}`,
+          )
+          .join("\n\n---\n\n");
+        roleContext = `\n\n---- RECENT ABYSSAL WHISPERS POSTS (Latest ${postRows.length}) ----\n${formatted}\n---- END RECENT WHISPERS ----`;
+      } else {
+        roleContext = `\n\n---- RECENT ABYSSAL WHISPERS POSTS ----\n(No posts published yet.)\n---- END RECENT WHISPERS ----`;
+      }
+    }
+
     const attachedFiles = Array.isArray(body.attachedFiles) ? body.attachedFiles : [];
     const MAX_RULE_FILE_CHARS = 400_000;
     const truncatedFileWarnings: string[] = [];
@@ -393,7 +485,7 @@ export async function handleDevAssistant(req: Request, body: DevAssistantRequest
       .map((f) => {
         const content = String(f.content);
         console.log(
-          `devAssistant rule loaded: ${typeof f.slug === "string" ? f.slug.slice(0, 120) : "(no slug)"} — ${content.length} chars`,
+          `devAssistant [${devRole}] rule loaded: ${typeof f.slug === "string" ? f.slug.slice(0, 120) : "(no slug)"} — ${content.length} chars`,
         );
         if (content.length > MAX_RULE_FILE_CHARS) {
           truncatedFileWarnings.push(`${f.title} (${content.length.toLocaleString()} chars)`);
@@ -414,7 +506,11 @@ export async function handleDevAssistant(req: Request, body: DevAssistantRequest
         };
       });
 
-    const systemPrompt = DEV_SYSTEM_PROMPT + buildAttachedFilesContext(safeFiles);
+    console.log(
+      `devAssistant [${devRole}] prompt ready | attachedFiles=${safeFiles.length} | roleContextChars=${roleContext.length}`,
+    );
+
+    const systemPrompt = basePrompt + roleContext + buildAttachedFilesContext(safeFiles);
     if (truncatedFileWarnings.length > 0) {
       console.warn(
         `devAssistant RULE FILE SIZE WARNING: the following attached files exceeded the ${MAX_RULE_FILE_CHARS.toLocaleString()} character safety ceiling and were clipped: ${truncatedFileWarnings.join("; ")}`,
