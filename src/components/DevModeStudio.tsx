@@ -35,6 +35,62 @@ import {
 } from '@/components/devMode/versionScanner';
 
 type StudioTab = 'tools' | 'scanner' | 'chat';
+type DevChatRole = 'rule_dev' | 'world_lore' | 'whispers';
+
+const DEV_ROLE_CONFIG: Record<
+  DevChatRole,
+  {
+    label: string;
+    assistantName: string;
+    chatType: string;
+    placeholder: string;
+    emptyHint: string;
+    starterChats: string[];
+  }
+> = {
+  rule_dev: {
+    label: 'Rule Dev',
+    assistantName: 'Rule Dev',
+    chatType: 'dev_assistant',
+    placeholder: 'Ask Rule Dev about mechanics, balance, or rule patches...',
+    emptyHint:
+      'Chat freely about rules, balance, and edits. Check the files you want in Rule Tools first so the assistant can read them.',
+    starterChats: [
+      'Audit attached rules for conflicts',
+      'Review Bond & XP balance',
+      'Tighten wording & flag redundant rules',
+      'Recommend version bumps for modified files',
+    ],
+  },
+  world_lore: {
+    label: 'World Lore Architect',
+    assistantName: 'World Lore Architect',
+    chatType: 'dev_world_lore',
+    placeholder: 'Draft Atlas of the Abyss lore, biomes, or canon checks...',
+    emptyHint:
+      'Your published World Lore codex is loaded automatically. Attach rule files in Rule Tools if you want to cross-check against in-game lore.',
+    starterChats: [
+      'Audit published World Lore for gaps or contradictions',
+      'Draft a new collapsible field-note section in HTML',
+      'Cross-check Atlas of the Abyss against attached rules',
+      'Brainstorm biome ecology & merfolk culture details',
+    ],
+  },
+  whispers: {
+    label: 'Whispers Assistant',
+    assistantName: 'Whispers Assistant',
+    chatType: 'dev_whispers',
+    placeholder: 'Draft a new Abyssal Whisper patch note as Torva or Stephana...',
+    emptyHint:
+      'Your latest Abyssal Whispers posts are loaded automatically. Paste rough dev notes or attach rules to draft your next update.',
+    starterChats: [
+      'Draft a Phase update in Torva’s voice',
+      'Draft a Phase update in Stephana’s voice',
+      'Turn my recent rule changes into player-facing patch notes',
+      'Review our last 3 Whispers for tone & continuity',
+    ],
+  },
+};
 
 interface ChatMessage {
   id: string | null;
@@ -83,12 +139,12 @@ const CORE_SLUGS = new Set([
   'lets-play-mermaids-world-lore',
 ]);
 
-async function fetchSavedMessages(userId: string): Promise<ChatMessage[]> {
+async function fetchSavedMessages(userId: string, chatType: string): Promise<ChatMessage[]> {
   const { data, error } = await supabase
     .from('assistant_chat_messages')
     .select('id, role, content')
     .eq('user_id', userId)
-    .eq('chat_type', 'dev_assistant')
+    .eq('chat_type', chatType)
     .order('created_at', { ascending: true })
     .limit(MAX_SAVED_MESSAGES);
   if (error) {
@@ -100,12 +156,13 @@ async function fetchSavedMessages(userId: string): Promise<ChatMessage[]> {
 
 async function insertChatMessage(
   userId: string,
+  chatType: string,
   role: 'user' | 'assistant',
   content: string,
 ): Promise<string | null> {
   const { data, error } = await supabase
     .from('assistant_chat_messages')
-    .insert({ user_id: userId, chat_type: 'dev_assistant', role, content })
+    .insert({ user_id: userId, chat_type: chatType, role, content })
     .select('id')
     .single();
   if (error || !data) {
@@ -115,12 +172,12 @@ async function insertChatMessage(
   return (data as { id: string }).id;
 }
 
-async function deleteChatMessage(rowId: string): Promise<boolean> {
+async function deleteChatMessage(rowId: string, chatType: string): Promise<boolean> {
   const { error } = await supabase
     .from('assistant_chat_messages')
     .delete()
     .eq('id', rowId)
-    .eq('chat_type', 'dev_assistant');
+    .eq('chat_type', chatType);
   if (error) {
     console.error('Could not delete dev chat message', error);
     return false;
@@ -128,12 +185,12 @@ async function deleteChatMessage(rowId: string): Promise<boolean> {
   return true;
 }
 
-async function clearChatMessages(userId: string): Promise<boolean> {
+async function clearChatMessages(userId: string, chatType: string): Promise<boolean> {
   const { error } = await supabase
     .from('assistant_chat_messages')
     .delete()
     .eq('user_id', userId)
-    .eq('chat_type', 'dev_assistant');
+    .eq('chat_type', chatType);
   if (error) {
     console.error('Could not clear dev chat', error);
     return false;
@@ -230,7 +287,7 @@ export default function DevModeStudio({
   // Rule attachment checklist (all groups always start collapsed)
   const [attachedIds, setAttachedIds] = useState<Set<string>>(new Set());
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
-  const [peekFile, setPeekFile] = useState<DevFile | null>(null);
+  const [peekFile, setPeekFile] = useState<DevFile null |>(null);
   const [peekCopied, setPeekCopied] = useState(false);
 
   // Cross-file search + inline Markdown section patcher
@@ -241,14 +298,16 @@ export default function DevModeStudio({
   const [savingSection, setSavingSection] = useState(false);
   const [sectionError, setSectionError] = useState<string | null>(null);
   const [copiedHitKey, setCopiedHitKey] = useState<string | null>(null);
-  const [savedBanner, setSavedBanner] = useState<SavedSectionBanner | null>(null);
+  const [savedBanner, setSavedBanner] = useState<SavedSectionBanner null |>(null);
   const [copiedBanner, setCopiedBanner] = useState(false);
 
   // Version scanner state
-  const [cartridge, setCartridge] = useState<CartridgeSnapshot | null>(null);
+  const [cartridge, setCartridge] = useState<CartridgeSnapshot null |>(null);
   const [baseline] = useState<Record<string, string>>(() => loadBaseline());
 
-  // Dev Chat state
+  // Dev Chat state (3-mode selector with separate saved histories)
+  const [devRole, setDevRole] = useState<DevChatRole>('rule_dev');
+  const activeRoleConfig = DEV_ROLE_CONFIG[devRole];
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatHistoryLoading, setChatHistoryLoading] = useState(true);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -260,10 +319,10 @@ export default function DevModeStudio({
 
   const { containerRef: feedRef, scrollToBottom: scrollToFeedBottom } = useChatScrollBottom<HTMLDivElement>(
     chatMessages.length,
-    { resnapSignal: studioTab, disabled: chatHistoryLoading },
+    { resnapSignal: `${studioTab}-${devRole}`, disabled: chatHistoryLoading },
   );
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const abortControllerRef = useRef<AbortController null |>(null);
   const userId = user?.id ?? null;
 
   // ---- Data loading ----
@@ -378,14 +437,16 @@ export default function DevModeStudio({
     }
     let cancelled = false;
     setChatHistoryLoading(true);
-    fetchSavedMessages(userId).then((saved) => {
+    setConfirmClear(false);
+    setChatError(null);
+    fetchSavedMessages(userId, activeRoleConfig.chatType).then((saved) => {
       if (!cancelled) setChatMessages(saved);
       setChatHistoryLoading(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [userId]);
+  }, [userId, activeRoleConfig.chatType]);
 
   // The useChatScrollBottom hook handles bottom-anchoring for new messages,
   // tab switches, visibility, and rotation/resize.
@@ -521,6 +582,7 @@ export default function DevModeStudio({
           },
           body: JSON.stringify({
             mode: 'dev_assistant',
+            devRole,
             messages: history,
             attachedFiles: attachedPayload,
             aiModel: chosenModel,
@@ -539,7 +601,7 @@ export default function DevModeStudio({
         if (!data?.reply) {
           throw new Error('The Dev Assistant returned an empty response. Try again.');
         }
-        const savedId = await insertChatMessage(user.id, 'assistant', data.reply);
+        const savedId = await insertChatMessage(user.id, activeRoleConfig.chatType, 'assistant', data.reply);
         setChatMessages([...history, { id: savedId, role: 'assistant', content: data.reply }]);
       } catch (err) {
         if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
@@ -552,7 +614,7 @@ export default function DevModeStudio({
       }
       return false;
     },
-    [attachedFiles, user, activePreference],
+    [attachedFiles, user, activePreference, devRole, activeRoleConfig.chatType],
   );
 
   if (!isAdmin || !user) return null;
@@ -670,6 +732,7 @@ export default function DevModeStudio({
     setCopiedBanner(false);
     setSavingSection(false);
   };
+
   const copySectionText = (hit: SectionSearchHit) => {
     void navigator.clipboard.writeText(hit.section.text);
     setCopiedHitKey(hit.key);
@@ -679,13 +742,14 @@ export default function DevModeStudio({
   const handleSend = () => {
     const text = chatInput.trim();
     if (!text || chatSending || !user) return;
+    const currentChatType = activeRoleConfig.chatType;
     const optimistic: ChatMessage = { id: null, role: 'user', content: text };
     const nextHistory = [...chatMessages, optimistic];
     setChatMessages(nextHistory);
     setChatInput('');
     if (inputRef.current) inputRef.current.style.height = 'auto';
     void (async () => {
-      const savedId = await insertChatMessage(user.id, 'user', text);
+      const savedId = await insertChatMessage(user.id, currentChatType, 'user', text);
       if (savedId) {
         setChatMessages((prev) => prev.map((m) => (m === optimistic ? { ...m, id: savedId } : m)));
       }
@@ -703,7 +767,7 @@ export default function DevModeStudio({
           }
           return prev;
         });
-        if (savedId) await deleteChatMessage(savedId);
+        if (savedId) await deleteChatMessage(savedId, currentChatType);
         window.setTimeout(() => autoGrowInput(), 0);
       }
     })();
@@ -716,7 +780,7 @@ export default function DevModeStudio({
     setChatError(null);
     setChatInput('');
     if (inputRef.current) inputRef.current.style.height = 'auto';
-    await clearChatMessages(user.id);
+    await clearChatMessages(user.id, activeRoleConfig.chatType);
   };
 
   const deleteMessage = async (idx: number) => {
@@ -726,7 +790,7 @@ export default function DevModeStudio({
       return;
     }
     setChatMessages((prev) => prev.map((m, i) => (i === idx ? { ...m, deleting: true } : m)));
-    const ok = await deleteChatMessage(target.id);
+    const ok = await deleteChatMessage(target.id, activeRoleConfig.chatType);
     if (ok) {
       setChatMessages((prev) => prev.filter((_, i) => i !== idx));
     } else {
@@ -755,6 +819,7 @@ export default function DevModeStudio({
         ? 'No files have changed since the last cartridge — please review the attached rules anyway for conflicts.'
         : 'Review each modified file, flag conflicts or redundancies, and confirm the recommended version bumps.',
     ].join('\n');
+    setDevRole('rule_dev');
     setStudioTab('chat');
     setChatInput(auditPrompt);
     window.setTimeout(() => {
@@ -762,13 +827,6 @@ export default function DevModeStudio({
       inputRef.current?.focus();
     }, 0);
   };
-
-  const starterChats = [
-    'Audit attached rules for conflicts',
-    'Review Bond & XP balance',
-    'Tighten wording & flag redundant rules',
-    'Brainstorm lore & encounter hooks',
-  ];
 
   const studioTabBtn = (tab: StudioTab, icon: React.ReactNode, label: string) => (
     <button
@@ -829,7 +887,7 @@ export default function DevModeStudio({
                 onClick={() => setConfirmClear(true)}
                 disabled={chatMessages.length === 0}
                 className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg border border-abyss-500/35 bg-abyss-800/40 px-2.5 py-1 text-xs font-medium text-muted transition-colors hover:text-pearl disabled:opacity-40 sm:min-h-9 sm:px-3"
-                title="Clear Dev Chat"
+                title={`Clear ${activeRoleConfig.label} Chat`}
               >
                 <Eraser className="h-3.5 w-3.5"/>
                 <span>Clear</span>
@@ -933,11 +991,7 @@ export default function DevModeStudio({
                         className="flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left"
                         aria-expanded={isOpen}
                       >
-                        <ChevronDown
-                          className={`h-4 w-4 shrink-0 text-abyss-300/80 transition-transform duration-200 ${
-                          isOpen ? '' : '-rotate-90'
-                           }`}
-                          />
+                        <ChevronDown ${ '' '-rotate-90' : ? className="{`h-4" duration-200 isOpen shrink-0 text-abyss-300/80 transition-transform w-4 }`}/>
                         <span className="truncate text-xs font-semibold uppercase tracking-[0.14em] text-pearl">
                           {group.label}
                         </span>
@@ -1370,11 +1424,10 @@ export default function DevModeStudio({
                 {chatMessages.length === 0 && !chatSending && (
                   <div className="rounded-xl border border-dashed border-abyss-600/40 bg-abyss-950/30 p-4 text-center sm:p-5">
                     <p className="mb-3 text-sm text-muted">
-                      Chat freely about rules, lore, balance, and edits. Check the files you want in
-                      Rule Tools first so the assistant can read them.
+                      {activeRoleConfig.emptyHint}
                     </p>
                     <div className="flex flex-wrap justify-center gap-2">
-                      {starterChats.map((chip) => (
+                      {activeRoleConfig.starterChats.map((chip) => (
                         <button
                           key={chip}
                           type="button"
@@ -1409,7 +1462,7 @@ export default function DevModeStudio({
                           message.role === 'user' ? 'text-abyss-200/70' : 'text-amber-200/70'
                         }`}
                       >
-                        {message.role === 'user' ? 'You' : 'Dev Assistant'}
+                        {message.role === 'user' ? 'You' : activeRoleConfig.assistantName}
                       </p>
                       <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100">
                         <button
@@ -1450,7 +1503,7 @@ export default function DevModeStudio({
                       </p>
                     ) : (
                       <div className={`min-w-0 break-words ${fontFamilyClass}`} style={{ fontSize: fontPx }}>
-                        <MarkdownChat content={message.content}/>
+                        <MarkdownChat content="{message.content}"/>
                       </div>
                     )}
                   </div>
@@ -1460,7 +1513,7 @@ export default function DevModeStudio({
                   <div className="rounded-2xl border border-abyss-600/30 bg-abyss-950/40 p-4 sm:p-5">
                     <div className="flex items-center gap-2 text-sm text-muted">
                       <Loader2 className="h-4 w-4 animate-spin"/>
-                      The Dev Assistant is thinking...
+                      {activeRoleConfig.assistantName} is thinking...
                     </div>
                   </div>
                 )}
@@ -1477,7 +1530,24 @@ export default function DevModeStudio({
               </div>
             )}
 
-            <div className="mb-1.5 flex items-center gap-2 text-[11px] text-muted">
+            <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+              <select
+                value={devRole}
+                onChange={(e) => setDevRole(e.target.value as DevChatRole)}
+                disabled={chatSending}
+                aria-label="Dev Chat Mode"
+                className="rounded-lg border border-amber-400/35 bg-abyss-900/80 px-2 py-0.5 text-[11px] font-semibold text-amber-200 outline-none focus:border-amber-300/70 disabled:opacity-50"
+              >
+                <option value="rule_dev" className="bg-abyss-900 text-pearl">
+                  Rule Dev
+                </option>
+                <option value="world_lore" className="bg-abyss-900 text-pearl">
+                  World Lore Architect
+                </option>
+                <option value="whispers" className="bg-abyss-900 text-pearl">
+                  Whispers Assistant
+                </option>
+              </select>
               <span className="shrink-0">
                 <strong className="text-pearl">{attachedFiles.length}</strong> file
                 {attachedFiles.length === 1 ? '' : 's'} · ~{attachedTokens.toLocaleString()} tok
@@ -1503,7 +1573,7 @@ export default function DevModeStudio({
                   autoGrowInput();
                 }}
                 onKeyDown={(e) => handleChatKeyDown(e, handleSend)}
-                placeholder="Ask the Dev Assistant anything..."
+                placeholder={activeRoleConfig.placeholder}
                 rows={1}
                 className="min-h-11 max-h-28 w-full resize-none overflow-y-auto rounded-xl border border-abyss-600/40 bg-abyss-900/70 py-2.5 pl-3.5 pr-12 text-sm leading-relaxed text-pearl outline-none placeholder:text-muted/50 focus:border-abyss-400/60"
               />
