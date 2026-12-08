@@ -455,7 +455,7 @@ export function extractQueuedSection(content: string): string {
     }
 
     // Detect a completed heading — stop collecting.
-    if (/[#*\s]*completed\b/.test(trimmed)) {
+    if (/^[#*\s]*completed\b/.test(trimmed)) {
       inQueued = false;
       continue;
     }
