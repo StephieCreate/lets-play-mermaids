@@ -38,8 +38,7 @@ interface SavedSectionBanner {
   fullContent: string;
 }
 
-type NullableDevFile = DevFile | null;
-type NullableSavedBanner = SavedSectionBanner | null;
+const CODE_FENCE = '`'.repeat(3);
 
 const CORE_SLUGS = new Set([
   'universal-core-engine',
@@ -63,7 +62,7 @@ function parseMarkdownSections(content: string): MarkdownSection[] {
     const lineStart = match.index;
     const trimmed = rawLine.trim();
 
-    if (trimmed.startsWith('```')) {
+    if (trimmed.startsWith(CODE_FENCE)) {
       inCodeFence = !inCodeFence;
     }
 
@@ -134,7 +133,7 @@ export default function DevRuleToolsTab({
   onFilePatched,
 }: DevRuleToolsTabProps) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
-  const [peekFile, setPeekFile] = useState<NullableDevFile>(null);
+  const [peekFile, setPeekFile] = useState<DevFile null |>(null);
   const [peekCopied, setPeekCopied] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -144,7 +143,7 @@ export default function DevRuleToolsTab({
   const [savingSection, setSavingSection] = useState(false);
   const [sectionError, setSectionError] = useState<string | null>(null);
   const [copiedHitKey, setCopiedHitKey] = useState<string | null>(null);
-  const [savedBanner, setSavedBanner] = useState<NullableSavedBanner>(null);
+  const [savedBanner, setSavedBanner] = useState<SavedSectionBanner null |>(null);
   const [copiedBanner, setCopiedBanner] = useState(false);
 
   const attachedFiles = useMemo(() => files.filter((f) => attachedIds.has(f.id)), [files, attachedIds]);
@@ -398,13 +397,7 @@ export default function DevRuleToolsTab({
                       className="flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left"
                       aria-expanded={isOpen}
                     >
-                      <span
-                        className={`inline-flex shrink-0 text-abyss-300/80 transition-transform duration-200 ${
-                          isOpen ? '' : '-rotate-90'
-                        }`}
-                      >
-                        <ChevronDown className="h-4 w-4"/>
-                      </span>
+                      <ChevronDown ${ '' '-rotate-90' : ? className="{`h-4" duration-200 isOpen shrink-0 text-abyss-300/80 transition-transform w-4 }`}/>
                       <span className="truncate text-xs font-semibold uppercase tracking-[0.14em] text-pearl">
                         {group.label}
                       </span>
