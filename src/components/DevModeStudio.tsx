@@ -1,4 +1,4 @@
-import { createElement, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Files, Loader2, MessageSquare, ScanLine, Terminal } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
@@ -8,7 +8,6 @@ import DevScannerTab from '@/components/devMode/DevScannerTab';
 import DevChatTab from '@/components/devMode/DevChatTab';
 
 type StudioTab = 'tools' | 'scanner' | 'chat';
-type NullableCartridge = CartridgeSnapshot | null;
 
 const BASELINE_KEY = 'dev_mode_rule_baseline_v1';
 
@@ -33,7 +32,7 @@ export default function DevModeStudio({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attachedIds, setAttachedIds] = useState<Set<string>>(new Set());
-  const [cartridge, setCartridge] = useState<NullableCartridge>(null);
+  const [cartridge, setCartridge] = useState<CartridgeSnapshot null |>(null);
   const [baseline] = useState<Record<string, string>>(() => loadBaseline());
   const [pendingAuditPrompt, setPendingAuditPrompt] = useState<string | null>(null);
 
@@ -202,32 +201,22 @@ export default function DevModeStudio({
         </div>
       )}
 
-      {!loading && !loadError && studioTab === 'tools' &&
-        createElement(DevRuleToolsTab, {
-          userId,
-          files,
-          attachedIds,
-          setAttachedIds,
-          onOpenChat: () => setStudioTab('chat'),
-          onFilePatched: handleFilePatched,
-        })}
+      {!loading && !loadError && studioTab === 'tools' && (
+        <DevRuleToolsTab attachedIds="{attachedIds}" files="{files}" onOpenChat="{()" setAttachedIds="{setAttachedIds}" userId="{userId}"> setStudioTab('chat')}
+          onFilePatched={handleFilePatched}
+        />
+      )}
 
-      {!loading && !loadError && studioTab === 'scanner' &&
-        createElement(DevScannerTab, {
-          files,
-          cartridge,
-          baseline,
-          onSendAudit: handleSendAudit,
-        })}
+      {!loading && !loadError && studioTab === 'scanner' && (
+        <DevScannerTab baseline="{baseline}" cartridge="{cartridge}" files="{files}" onSendAudit="{handleSendAudit}"/>
+      )}
 
-      {!loading && !loadError && studioTab === 'chat' &&
-        createElement(DevChatTab, {
-          userId,
-          attachedFiles,
-          onOpenFiles: () => setStudioTab('tools'),
-          pendingPrompt: pendingAuditPrompt,
-          onConsumePendingPrompt: clearPendingAuditPrompt,
-        })}
+      {!loading && !loadError && studioTab === 'chat' && (
+        <DevChatTab attachedFiles="{attachedFiles}" onOpenFiles="{()" userId="{userId}"> setStudioTab('tools')}
+          pendingPrompt={pendingAuditPrompt}
+          onConsumePendingPrompt={clearPendingAuditPrompt}
+        />
+      )}
     </section>
   );
 }
