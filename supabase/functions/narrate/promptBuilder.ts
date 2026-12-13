@@ -370,6 +370,9 @@ export function buildDynamicUserTail(
 export function buildUserPrompt(req: NarrateRequest): string {
   // 1. Hard halts (Sleep, Proceed, Save, Summary, Maintenance Chat)
   if (req.playerInput.includes("[MANDATORY SYSTEM DIRECTIVE")) {
+    if (req.playerInput.includes("The player has initiated the Nightly Halt")) {
+      return `PLAYER INPUT & SYSTEM OVERRIDE:\n${req.playerInput}\n\n🌙 NIGHTLY HALT (CASE F): Deliver all three blocks in order — 1. ### NARRATIVE (closing bedtime vignette) -> 2. ### SYSTEM CALCULATION (Ocean Condition Roll) -> 3. ### OOC RESPONSE / GM NOTE (warm GM note + Maintenance Window sign-off) — then HARD STOP before morning.`;
+    }
     return `PLAYER INPUT & SYSTEM OVERRIDE:\n${req.playerInput}\n\n⛔ CRITICAL HALT: You must follow the SYSTEM DIRECTIVE above. You are FORBIDDEN from writing narrative unless explicitly instructed.`;
   }
 
