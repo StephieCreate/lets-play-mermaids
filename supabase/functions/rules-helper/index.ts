@@ -610,7 +610,7 @@ function buildRuleSources(
 }
 
 function looksLikeCharacterQuestion(message: string): boolean {
-  return /\b(my character|my mermaid|my merfolk|look up my character|my stats|my traits|my playthrough|my saved characters?|saved characters?)\b/i.test(
+  return /\b(my character|my mermaid|my merfolk|look up my character|my stats|my traits|my playthrough|my saved characters?|saved characters?|my save(?:\s+log)?|my summar(?:y|ies)|my (?:plot\s+)?wish\s*list|my extras?|my (?:grotto\s+)?regist(?:ry|er)|my map)\b/i.test(
     message,
   );
 }
@@ -714,7 +714,7 @@ FORMAT:
 
   if (charactersBlock) {
     sections.push(
-      `<player_characters>\n${charactersBlock}\n</player_characters>\nUse this context to tailor advice, explain how their traits/concept interact with the rules, or help build Extras, Custom Apex tweaks, or Plot Wish List items that fit their specific mermaid.`,
+      `<player_characters>\n${charactersBlock}\n</player_characters>\nThe block above contains the player's selected character(s) and their full playthrough records (playthrough config & stats, Daily Save Log, Grotto Registry, Map & Waystations, Plot Wish List, Extras, Narrative Summaries, and Custom Apex if applicable). Live chat history is intentionally NOT included. Use these records to answer specific questions about their save, spot bookkeeping/rule drift, check inventory/timers/stats, or help draft tailored Extras, Custom Apex tweaks, and Plot Wish List items. You may freely reference anything already written inside <player_characters>, while still strictly enforcing the No-Spoiler Fence for any LOCKED Lore Vaults or unreached Bond tiers in the official Apex/Triad plugin rules.`,
     );
   }
 
@@ -907,48 +907,190 @@ Deno.serve(async (req: Request) => {
     const characterNames: string[] = [];
     const selectedApexTargets: string[] = [];
 
+    const clipSection = (text: string, maxChars: number): string => {
+      const trimmed = text.trim();
+      if (!trimmed) return "";
+      if (trimmed.length <= maxChars) return trimmed;
+      return `${trimmed.slice(0, maxChars)}\n...[truncated for length]`;
+    };
+
     const buildCharacterBlocks = async (
       rows: Array<Record<string, unknown>>,
       collectApexTargets: boolean,
     ): Promise<string[]> => {
       const blocks: string[] = [];
+      // Scale per-character budgets cleanly if multiple characters are selected at once
+      const scale = rows.length > 1 ? Math.max(0.35, 1 / rows.length) : 1;
+      const seasonOrder: Record<string, number> = { spring: 0, summer: 1, fall: 2, winter: 3 };
+
       for (const character of rows) {
-        const { data: playthroughRows } = await userClient
+        const { data: playthroughRows, error: ptErr } = await userClient
           .from("playthroughs")
-          .select("title, apex_target, status, story_state, updated_at")
+          .select("id, title, apex_target, status, story_state, updated_at")
           .eq("character_id", character.id as string)
           .eq("user_id", userId)
           .order("updated_at", { ascending: false })
           .limit(1);
 
-        const playthrough = (playthroughRows ?? [])[0] as Record<string, unknown> | undefined;
-        const apexTarget = typeof playthrough?.apex_target === "string" ? playthrough.apex_target.trim() : "";
-        if (collectApexTargets && apexTarget && !selectedApexTargets.includes(apexTarget)) {
-          selectedApexTargets.push(apexTarget);
+        if (ptErr) {
+          console.error("rules-helper playthrough lookup error:", ptErr.message);
         }
 
+        const playthrough = (playthroughRows ?? [])[0] as Record<string, unknown> | undefined;
+        const playthroughId = typeof playthrough?.id === "string" ? playthrough.id : null;
+        const apexTarget = typeof playthrough?.apex_target === "string" ? playthrough.apex_target.trim() : "";
         const state = (playthrough?.story_state ?? {}) as Record<string, unknown>;
+        const kipActive = Boolean(state["kip_active"]);
+        const triadActive = Boolean(state["triad_active"]);
+        const triadTarget = typeof state["triad_target"] === "string" ? state["triad_target"].trim() : "";
+
+        if (collectApexTargets) {
+          if (apexTarget && !selectedApexTargets.includes(apexTarget)) {
+            selectedApexTargets.push(apexTarget);
+          }
+          if (triadActive && triadTarget && !selectedApexTargets.includes(triadTarget)) {
+            selectedApexTargets.push(triadTarget);
+          }
+        }
+
         const stats = [
           state["stamina"] !== undefined ? `Stamina ${state["stamina"]}/${state["max_stamina"] ?? "?"}` : null,
           state["hp"] !== undefined ? `HP ${state["hp"]}/${state["max_hp"] ?? "?"}` : null,
-          state["level"] !== undefined ? `Level ${state["level"]}` : null,
-          state["bond_level"] !== undefined ? `Bond ${state["bond_level"]}` : null,
+          state["level"] !== undefined ? `Level ${state["level"]}${state["xp"] !== undefined ? ` (XP ${state["xp"]})` : ""}` : null,
+          state["bond_level"] !== undefined ? `Bond ${state["bond_level"]}${state["bond_xp"] !== undefined ? ` (XP ${state["bond_xp"]})` : ""}` : null,
         ]
           .filter(Boolean)
           .join(", ");
 
-        blocks.push(
-          [
-            `Character: ${character.emoji ? `${character.emoji} ` : ""}${character.name}`,
-            character.concept ? `Concept: ${character.concept}` : "",
-            character.traits ? `Traits: ${JSON.stringify(character.traits).slice(0, 1200)}` : "",
-            playthrough
-              ? `Playthrough: ${playthrough.title ?? "Untitled"} (Apex: ${apexTarget || "none"}, Status: ${playthrough.status}${stats ? `, Stats: ${stats}` : ""})`
-              : "Playthrough: none yet",
-          ]
-            .filter(Boolean)
-            .join("\n"),
-        );
+        const calendarDate =
+          state["current_season"] && state["current_day"]
+            ? `${String(state["current_season"])}, Day ${state["current_day"]}${state["current_year"] ? `, Year ${state["current_year"]}` : ""}`
+            : "";
+
+        let dailySaveLog = "";
+        let grottoRegistry = "";
+        let grottoMap = "";
+        let plotWishlist = "";
+        let hardModeActive = false;
+        let summariesText = "";
+        let extrasText = "";
+        let customApexText = "";
+
+        if (playthroughId) {
+          const [notesRes, summariesRes, extrasRes, customApexRes] = await Promise.all([
+            userClient
+              .from("playthrough_notes")
+              .select("tab, content")
+              .eq("playthrough_id", playthroughId)
+              .in("tab", [
+                "daily-save-log",
+                "grotto-registry",
+                "the-map",
+                "plot-wishlist",
+                "hard-mode-consent",
+              ]),
+            userClient
+              .from("narrative_summaries")
+              .select("season, year, content")
+              .eq("playthrough_id", playthroughId)
+              .order("year", { ascending: false }),
+            userClient
+              .from("extra_contents")
+              .select("title, content, category, is_active")
+              .eq("playthrough_id", playthroughId)
+              .order("created_at", { ascending: false }),
+            apexTarget.startsWith("custom:")
+              ? userClient
+                  .from("user_custom_apexes")
+                  .select("title, content")
+                  .eq("id", apexTarget.slice("custom:".length))
+                  .eq("user_id", userId)
+                  .maybeSingle()
+              : Promise.resolve({ data: null, error: null }),
+          ]);
+
+          if (notesRes.error) console.error("rules-helper playthrough_notes error:", notesRes.error.message);
+          if (summariesRes.error) console.error("rules-helper narrative_summaries error:", summariesRes.error.message);
+          if (extrasRes.error) console.error("rules-helper extra_contents error:", extrasRes.error.message);
+          if (customApexRes.error) console.error("rules-helper user_custom_apexes error:", customApexRes.error.message);
+
+          for (const note of (notesRes.data ?? []) as Array<{ tab: string; content: string | null }>) {
+            const content = note.content ?? "";
+            if (note.tab === "daily-save-log") dailySaveLog = content;
+            else if (note.tab === "grotto-registry") grottoRegistry = content;
+            else if (note.tab === "the-map") grottoMap = content;
+            else if (note.tab === "plot-wishlist") plotWishlist = content;
+            else if (note.tab === "hard-mode-consent") hardModeActive = content === "active";
+          }
+
+          const sortedSummaries = (
+            (summariesRes.data ?? []) as Array<{ season: string; year: number; content: string | null }>
+          )
+            .filter((s) => (s.content ?? "").trim().length > 0)
+            .sort((a, b) => {
+              if ((b.year ?? 0) !== (a.year ?? 0)) return (b.year ?? 0) - (a.year ?? 0);
+              return (seasonOrder[String(b.season).toLowerCase()] ?? 0) - (seasonOrder[String(a.season).toLowerCase()] ?? 0);
+            });
+
+          if (sortedSummaries.length > 0) {
+            const formattedSummaries = sortedSummaries
+              .map((s) => `#### ${s.season}, Year ${s.year}\n${(s.content ?? "").trim()}`)
+              .join("\n\n");
+            summariesText = clipSection(formattedSummaries, Math.round(20000 * scale));
+          }
+
+          const extraRows = (
+            (extrasRes.data ?? []) as Array<{
+              title: string;
+              content: string | null;
+              category: string | null;
+              is_active: boolean | null;
+            }>
+          ).filter((e) => (e.content ?? "").trim().length > 0);
+
+          if (extraRows.length > 0) {
+            const formattedExtras = extraRows
+              .map(
+                (e) =>
+                  `#### ${e.title} [${e.category || "General"}] (${e.is_active === false ? "Paused / Toggled OFF" : "Active"})\n${(e.content ?? "").trim()}`,
+              )
+              .join("\n\n");
+            extrasText = clipSection(formattedExtras, Math.round(12000 * scale));
+          }
+
+          const customRow = customApexRes.data as { title?: string; content?: string } | null;
+          if (customRow?.content?.trim()) {
+            customApexText = clipSection(
+              `Title: ${customRow.title || "Custom Apex"}\n${customRow.content.trim()}`,
+              Math.round(12000 * scale),
+            );
+          }
+        }
+
+        const configFlags = [
+          `Hard Mode: ${hardModeActive ? "Active" : "Off"}`,
+          `Kip (Translator): ${kipActive ? "Active" : "Off"}`,
+          `Triad: ${triadActive ? `Active (${triadTarget || "unassigned"})` : "Off"}`,
+        ].join(" | ");
+
+        const charParts = [
+          `=== CHARACTER: ${character.emoji ? `${character.emoji} ` : ""}${character.name} ===`,
+          character.concept ? `Concept: ${character.concept}` : "",
+          character.traits ? `Traits: ${JSON.stringify(character.traits).slice(0, 1200)}` : "",
+          playthrough
+            ? `Playthrough: ${playthrough.title ?? "Untitled"} | Status: ${playthrough.status ?? "active"} | Apex: ${apexTarget || "none"}${calendarDate ? ` | Date: ${calendarDate}` : ""}${stats ? ` | Stats: ${stats}` : ""}`
+            : "Playthrough: none yet",
+          playthrough ? `Config: ${configFlags}` : "",
+          customApexText ? `\n### Custom Apex Profile\n${customApexText}` : "",
+          dailySaveLog.trim() ? `\n### Daily Save Log\n${clipSection(dailySaveLog, Math.round(12000 * scale))}` : "",
+          grottoRegistry.trim() ? `\n### Grotto Registry\n${clipSection(grottoRegistry, Math.round(16000 * scale))}` : "",
+          grottoMap.trim() ? `\n### The Map & Waystations\n${clipSection(grottoMap, Math.round(8000 * scale))}` : "",
+          plotWishlist.trim() ? `\n### Plot Wish List\n${clipSection(plotWishlist, Math.round(10000 * scale))}` : "",
+          extrasText ? `\n### Extras\n${extrasText}` : "",
+          summariesText ? `\n### Narrative Summaries (Newest First)\n${summariesText}` : "",
+        ].filter(Boolean);
+
+        blocks.push(charParts.join("\n"));
       }
       return blocks;
     };
