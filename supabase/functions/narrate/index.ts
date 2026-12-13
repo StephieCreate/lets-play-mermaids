@@ -415,7 +415,11 @@ Deno.serve(async (req: Request) => {
     );
 
     // Ultra-lean per-turn tail: turn mode, Gentle Day, live stats only.
-    const perTurnTail = buildDynamicUserTail(effectiveReq, Boolean(body.gentleDay));
+    const perTurnTail = buildDynamicUserTail(
+      effectiveReq,
+      Boolean(body.gentleDay),
+      isNightlyHaltTurn,
+    );
 
     // === [SEARCH: DEEPSEEK FLASH TUNING HOOK] ===
     // Fires ONLY when deepseek-flash is active; appended to userPrompt (not systemPrompt)
