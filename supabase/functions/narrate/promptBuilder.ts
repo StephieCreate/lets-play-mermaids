@@ -143,8 +143,9 @@ CONDITIONAL CASES:
 - CASE A (Story action WITH a required check): Block 1 -> Block 2 -> Block 3.
 - CASE B (Story action with NO check required): Block 2 -> Block 3.
 - CASE C (PURELY meta question): Block 2 ONLY. Turn ends. NO Block 3.
-- CASE D (WAITING COMMAND state): Block 2 ONLY. No scene, no dice, no day advancement.
+- CASE D (Subsequent WAITING COMMAND turns — Save, Summary, Register, OOC Chat): Block 2 ONLY (or clean Markdown code block for Save/Summary). No scene, no dice, no day advancement.
 - CASE E ('Proceed' received): Block 1 -> Block 2 -> Block 3. (Block 3 renders the encounter ARRIVING only; it must NOT resolve the player's reaction).
+- CASE F (Nightly Halt / Sleep turn — ONLY authorized exception to block order): ### NARRATIVE (1–2 short closing bedtime paragraphs, strictly TONIGHT) -> --- -> ### SYSTEM CALCULATION (Ocean Condition Roll) -> --- -> ### OOC RESPONSE / GM NOTE (warm GM reaction + Maintenance Window sign-off; NO Stat Tracker).
 
 BLOCK 1: ### SYSTEM CALCULATION (Required for ANY roll, Morning Wake-Up, or Stamina/HP change)
 - Ocean Conditions apply **Advantage or Disadvantage** to the roll — NEVER add a flat weather modifier to Effective DC.
@@ -278,13 +279,16 @@ RESPONSE BUDGET (EVERY PROVIDER):
 export function buildDynamicUserTail(
   req: NarrateRequest,
   gentleDay: boolean,
+  isNightlyHaltTurn = false,
 ): string {
-  // 1. Per-turn mode switch (WAITING COMMAND vs ACTIVE)
+  // 1. Per-turn mode switch (NIGHTLY HALT vs WAITING COMMAND vs ACTIVE)
   const isWaiting = req.storyState["game_mode"] === "WAITING COMMAND";
 
-  const turnMode = isWaiting
-    ? `<turn_mode>\n⛔ SYSTEM OVERRIDE: MAINTENANCE MODE ACTIVE (WAITING COMMAND).\nYou are in the Maintenance Window between days. You are strictly FORBIDDEN from writing live morning narrative, advancing into the next day, or printing a Stat Tracker.\n\nCRITICAL CONTEXT FIX: The <daily_save_log> provided this turn may state it is "Morning". This means the morning is WAITING BEHIND THE GATE. Follow the exact [MANDATORY SYSTEM DIRECTIVE] attached to this turn (Nightly Halt weather prompt, Save Log, Summary, Register Update, or OOC GM Chat) and STOP.\n</turn_mode>`
-    : `<turn_mode>\nSYSTEM ENGINE ACTIVE: You are in ACTIVE MODE. Proceed with storytelling.\n</turn_mode>`;
+  const turnMode = isNightlyHaltTurn
+    ? `<turn_mode>\n🌙 SYSTEM OVERRIDE: NIGHTLY HALT TRANSITION (CASE F — SLEEP TURN).\nYou MUST output ALL THREE blocks in this exact order:\n1. ### NARRATIVE — 1–2 short closing bedtime paragraphs staying strictly in TONIGHT (do NOT skip this!).\n2. ### SYSTEM CALCULATION — Tomorrow's server-locked Ocean Condition Roll.\n3. ### OOC RESPONSE / GM NOTE — Warm GM reaction + the exact Maintenance Window sign-off (NO Stat Tracker).\nFollow the [MANDATORY SYSTEM DIRECTIVE] above verbatim, then HARD STOP. Do NOT narrate dawn, waking up, or morning.\n</turn_mode>`
+    : isWaiting
+      ? `<turn_mode>\n⛔ SYSTEM OVERRIDE: MAINTENANCE MODE ACTIVE (WAITING COMMAND).\nYou are in the Maintenance Window between days. You are strictly FORBIDDEN from writing live morning narrative, advancing into the next day, or printing a Stat Tracker.\n\nCRITICAL CONTEXT FIX: The <daily_save_log> provided this turn may state it is "Morning". This means the morning is WAITING BEHIND THE GATE. Follow the exact [MANDATORY SYSTEM DIRECTIVE] attached to this turn (Save Log, Summary, Register Update, or OOC GM Chat) and STOP.\n</turn_mode>`
+      : `<turn_mode>\nSYSTEM ENGINE ACTIVE: You are in ACTIVE MODE. Proceed with storytelling.\n</turn_mode>`;
 
   // 2. Per-turn Gentle Day directive
   const gentleDaySection = gentleDay
