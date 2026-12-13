@@ -693,24 +693,33 @@ export function applyCommandInterceptors(
       }
     }
 
-    body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE: The player has initiated the Nightly Halt.
+    body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE: The player has initiated the Nightly Halt (CASE F).
     [SERVER CALENDAR OVERRIDE]: Date rolls over from ${formatCalendarDate(todayDate)} to **${tomorrowFormatted}**. Use **${tomorrowFormatted}** verbatim.
     [SERVER MATH OVERRIDE]: Tomorrow's weather roll is ${weatherRoll} on 1d10 -> Condition: ${weather.name}. Effect: ${weather.effect}.
     [SAVE LOG WEATHER OVERWRITE]: Tomorrow's "Ocean Condition" is locked as "${weather.name} — ${weather.effect}". Do NOT recycle yesterday's weather.${offspringSleepDirective}
 
-    Follow this EXACT two-part structure and then STOP:
+    Follow this EXACT three-block structure in order and then HARD STOP:
 
-    PART 1 — CLOSING BEDTIME VIGNETTE (1–2 short paragraphs ONLY):
+    BLOCK 1 — ### NARRATIVE (Closing Bedtime Vignette — 1–2 short paragraphs ONLY; DO NOT SKIP):
 - If the player wrote bedtime roleplay (a nightmare, restlessness, sleepily seeking out the Primary Mate, etc.), respond directly to their scene as they drift off and show a brief, quiet glimpse of the Apex's reaction.
 - If they kept it brief, give a quiet camera pan showing what the Apex does as the player sleeps (watching the entrance, pacing, settling closer) OR—only occasionally, when it feels earned—drop a subtle atmospheric tease of something moving in the dark outside that the character sleeps through.
 - [NO MIND-READING GUARD]: NPCs cannot read unspoken thoughts or dreams; they may only react to observable physical cues (shivering, gill rhythm, distressed scent, shifting closer) or quoted dialogue.
-- [FADE-TO-BLACK FENCE]: Stay strictly in TONIGHT. NEVER narrate dawn, waking up, morning light, or tomorrow's weather in prose. Do NOT print an OOC block, Stat Tracker, or dice rolls in Part 1.
+- [FADE-TO-BLACK FENCE]: Stay strictly in TONIGHT. NEVER narrate dawn, waking up, morning light, or tomorrow's weather in prose. Do NOT print an OOC block, Stat Tracker, or dice rolls in Block 1.
 
-    PART 2 — HARD SYSTEM WALL & FRIENDLY MAINTENANCE WINDOW:
+    BLOCK 2 — --- followed by ### SYSTEM CALCULATION:
 - Print a horizontal divider (---) right after the vignette.
-- Print the Weather Calculation block using the exact server-provided values (${weatherRoll}, ${weather.name}, ${weather.effect}).
-- Drop into your warm, co-conspiratorial GM persona (the player's biggest fan and story partner): react warmly in 1–2 brief sentences to today's events, optionally drop a tiny *Behind the Screen* peek into the Apex's lingering emotional state from today (STRICTLY ZERO SPOILERS for locked backstory, unreached bond tiers, or tomorrow's encounter), state tomorrow's rolled-over date (**${tomorrowFormatted}**), and invite the player to request their **Narrative Summary**, update their **Daily Save Log** / **Grotto Register**, chat OOC, or type **Proceed** whenever they are ready for morning.
-- HARD STOP immediately after the Maintenance Window sign-off. Do NOT resume narrative gameplay.]`;
+- Print \`### SYSTEM CALCULATION\` with the exact server-provided Ocean Condition Roll:
+  - **Action:** Ocean Condition Roll
+  - **RNG Seed:** \`1d10\` -> **${weatherRoll}**
+  - **Condition:** **${weather.name}** — ${weather.effect}
+
+    BLOCK 3 — --- followed by ### OOC RESPONSE / GM NOTE:
+- Print a horizontal divider (---) right after the calculation.
+- Print \`### OOC RESPONSE / GM NOTE\` (NO Stat Tracker).
+- First, drop into your warm, co-conspiratorial GM persona (italicized, 1–2 brief sentences): react warmly to today's events and optionally drop a tiny *Behind the Screen* peek into the Apex's lingering emotional state from today (STRICTLY ZERO SPOILERS for locked backstory, unreached bond tiers, or tomorrow's encounter).
+- End with this exact Maintenance Window sign-off verbatim:
+  *The currents have settled and the date rolls over to the morning of **${tomorrowFormatted}**. The water today is **${weather.name}**. Before we generate the morning encounter, take your time in this Maintenance Window to run character maintenance, craft items, or use **'Save Progress'** / **'Give me a Summary'**. Once you are ready to start the day, type **'Proceed'**.*
+- HARD STOP immediately after that sign-off. Do NOT resume narrative gameplay.]`;
   }
 
   else if (isDayStartAnchor(body.playerInput)) {
