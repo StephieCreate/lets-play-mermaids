@@ -800,32 +800,71 @@ export function applyCommandInterceptors(
  else if (isSaveRequest(body.playerInput)) {
     body.storyState["files_initialized"] = true;
 
-    const isNightlyHaltSave = currentGameState === "WAITING COMMAND";
+    // Scan back to the start of the current day so Save still catches the Nightly Halt
+    // even if you ran "Give me a Summary" or chatted OOC first (never crosses "Proceed").
+    let haltDateMatch: RegExpMatchArray | null = null;
+    let sawMaintenanceWindow = false;
+    const history = body.conversationHistory ?? [];
+    for (let i = history.length - 1; i >= 0; i--) {
+      const turn = history[i];
+      if ((turn.role === "player" || turn.role === "user") && isDayStartAnchor(turn.content)) {
+        break;
+      }
+      if (turn.role === "assistant" || turn.role === "narrator") {
+        const m = turn.content.match(
+          /morning\s+of\s+\*{0,2}(Spring|Summer|Fall|Autumn|Winter)\s*,?\s*Day\s*(\d+)\s*,?\s*Year\s*(\d+)/i,
+        );
+        if (m) {
+          haltDateMatch = m;
+          sawMaintenanceWindow = true;
+          break;
+        }
+        if (/Maintenance\s+Window/i.test(turn.content)) {
+          sawMaintenanceWindow = true;
+        }
+      }
+    }
+
+    const isNightlyHaltSave =
+      currentGameState === "WAITING COMMAND" || Boolean(haltDateMatch) || sawMaintenanceWindow;
     let saveDateLock = "";
     let weatherDayLabel = "the CURRENT day";
 
     if (isNightlyHaltSave) {
+      const saveLogDate = parseCalendarDate(dailySaveLog, body.storyState);
       const hasStateDate =
         typeof body.storyState["current_season"] === "string" &&
         Boolean(body.storyState["current_season"]) &&
         typeof body.storyState["current_day"] === "number";
 
-      const targetDate: OceanicDate = hasStateDate
-        ? {
-            season: normalizeSeasonName(body.storyState["current_season"] as string),
-            day: Math.max(1, Math.min(DAYS_PER_SEASON, Number(body.storyState["current_day"]) || 1)),
-            year: Math.max(1, Number(body.storyState["current_year"]) || 1),
-          }
-        : advanceCalendarDate(parseCalendarDate(dailySaveLog, body.storyState), 1);
+      let targetDate: OceanicDate;
+      if (haltDateMatch) {
+        targetDate = {
+          season: normalizeSeasonName(haltDateMatch[1]),
+          day: Math.max(1, Math.min(DAYS_PER_SEASON, parseInt(haltDateMatch[2], 10) || 1)),
+          year: Math.max(1, parseInt(haltDateMatch[3], 10) || 1),
+        };
+      } else if (hasStateDate) {
+        const stateDate: OceanicDate = {
+          season: normalizeSeasonName(body.storyState["current_season"] as string),
+          day: Math.max(1, Math.min(DAYS_PER_SEASON, Number(body.storyState["current_day"]) || 1)),
+          year: Math.max(1, Number(body.storyState["current_year"]) || 1),
+        };
+        targetDate =
+          dateToAbsoluteDay(stateDate) > dateToAbsoluteDay(saveLogDate)
+            ? stateDate
+            : advanceCalendarDate(saveLogDate, 1);
+      } else {
+        targetDate = advanceCalendarDate(saveLogDate, 1);
+      }
 
-      // Sync storyState in case this was an older save without stored calendar fields
       body.storyState["current_season"] = targetDate.season.toLowerCase();
       body.storyState["current_day"] = targetDate.day;
       body.storyState["current_year"] = targetDate.year;
 
       const targetFormatted = formatCalendarDate(targetDate);
       weatherDayLabel = `**${targetFormatted}**`;
-      saveDateLock = `\n[SAVE LOG DATE & TIME LOCK — NIGHTLY HALT ROLLOVER]: This save is occurring during the Nightly Halt. You MUST advance the Save Log header Date & Time to **${targetFormatted} — Morning** (Time Clock: **Morning**). You are STRICTLY FORBIDDEN from leaving the Save Log on yesterday's date or on "Night".`;
+      saveDateLock = `\n[SAVE LOG DATE & TIME LOCK — NIGHTLY HALT ROLLOVER]: This save is occurring during the Nightly Halt. You MUST advance the Save Log header Date & Time to **${targetFormatted} — Morning** (Time Clock: **Morning**). You are STRICTLY FORBIDDEN from leaving the Save Log on ${formatCalendarDate(saveLogDate)} or on "Night".`;
     }
 
     const nextPressure = body.storyState["next_pressure_count"];
