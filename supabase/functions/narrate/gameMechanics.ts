@@ -797,8 +797,36 @@ export function applyCommandInterceptors(
     body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE FOR NARRATIVE SUMMARY]:\nThe player has commanded a summary. You MUST summarize the specific events, encounters, and dialogue of the CURRENT IN-GAME DAY ONLY. Base your summary 100% on the active chat history. Output in a clean Markdown code block with zero conversational filler. Follow the MODULE A: THE NARRATIVE SUMMARY template supplied in this turn's <dynamic_turn_rules> VERBATIM: reproduce its exact heading hierarchy (#, ##, ###, ####) and bold field labels exactly as written — NEVER wrap Markdown heading hashes in bold (e.g., never print **### Title**), NEVER drop the space after heading hashes, and NEVER omit the required blank lines between sections.`;
   }
 
-  else if (isSaveRequest(body.playerInput)) {
+ else if (isSaveRequest(body.playerInput)) {
     body.storyState["files_initialized"] = true;
+
+    const isNightlyHaltSave = currentGameState === "WAITING COMMAND";
+    let saveDateLock = "";
+    let weatherDayLabel = "the CURRENT day";
+
+    if (isNightlyHaltSave) {
+      const hasStateDate =
+        typeof body.storyState["current_season"] === "string" &&
+        Boolean(body.storyState["current_season"]) &&
+        typeof body.storyState["current_day"] === "number";
+
+      const targetDate: OceanicDate = hasStateDate
+        ? {
+            season: normalizeSeasonName(body.storyState["current_season"] as string),
+            day: Math.max(1, Math.min(DAYS_PER_SEASON, Number(body.storyState["current_day"]) || 1)),
+            year: Math.max(1, Number(body.storyState["current_year"]) || 1),
+          }
+        : advanceCalendarDate(parseCalendarDate(dailySaveLog, body.storyState), 1);
+
+      // Sync storyState in case this was an older save without stored calendar fields
+      body.storyState["current_season"] = targetDate.season.toLowerCase();
+      body.storyState["current_day"] = targetDate.day;
+      body.storyState["current_year"] = targetDate.year;
+
+      const targetFormatted = formatCalendarDate(targetDate);
+      weatherDayLabel = `**${targetFormatted}**`;
+      saveDateLock = `\n[SAVE LOG DATE & TIME LOCK — NIGHTLY HALT ROLLOVER]: This save is occurring during the Nightly Halt. You MUST advance the Save Log header Date & Time to **${targetFormatted} — Morning** (Time Clock: **Morning**). You are STRICTLY FORBIDDEN from leaving the Save Log on yesterday's date or on "Night".`;
+    }
 
     const nextPressure = body.storyState["next_pressure_count"];
     const pressureSaveLock =
@@ -806,7 +834,7 @@ export function applyCommandInterceptors(
         ? `\n[SAVE LOG PRESSURE OVERWRITE]: Set the Pressure field to **${nextPressure}** (Encounter Penalty: ${getPressurePenalty(nextPressure) > 0 ? `-${getPressurePenalty(nextPressure)}` : "0"}) based on today's resolved encounter.`
         : "";
 
-    body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE FOR DAILY SAVE LOG]:\nThe player has commanded a save. You MUST output an updated Daily Save Log capturing all events, wound penalties, supplies consumed, and time progression. Format strictly according to Tab 2 specifications in a clean Markdown code block with zero conversational filler.\n[SAVE LOG WEATHER OVERWRITE]: Write the "Ocean Condition" line using the server-locked condition for the CURRENT day — "${(body.storyState["weather_condition"] as string) || "Standard"} — ${(body.storyState["weather_effect"] as string) || "Standard conditions."}" — exactly as provided in story state. Do NOT recycle a previous day's weather.${pressureSaveLock}\n[STAMINA TIMING LOCK]: Apply ONLY overnight rest/healing/fire quartz bonuses. You are STRICTLY FORBIDDEN from deducting the -2 Morning Wake-Up Stamina cost during Save Log generation. Record the player's rested Stamina and write "(-2 pending at Proceed)" next to it.`;
+    body.playerInput += `\n\n[MANDATORY SYSTEM DIRECTIVE FOR DAILY SAVE LOG]:\nThe player has commanded a save. You MUST output an updated Daily Save Log capturing all events, wound penalties, supplies consumed, and time progression. Format strictly according to Tab 2 specifications in a clean Markdown code block with zero conversational filler.${saveDateLock}\n[SAVE LOG WEATHER OVERWRITE]: Write the "Ocean Condition" line using the server-locked condition for ${weatherDayLabel} — "${(body.storyState["weather_condition"] as string) || "Standard"} — ${(body.storyState["weather_effect"] as string) || "Standard conditions."}" — exactly as provided in story state. Do NOT recycle a previous day's weather.${pressureSaveLock}\n[STAMINA TIMING LOCK]: Apply ONLY overnight rest/healing/fire quartz bonuses. You are STRICTLY FORBIDDEN from deducting the -2 Morning Wake-Up Stamina cost during Save Log generation. Record the player's rested Stamina and write "(-2 pending at Proceed)" next to it.`;
   }
 
   else if (currentGameState === "WAITING COMMAND") {
@@ -1424,8 +1452,21 @@ export function buildMechanicsAuditSheet(
     }
   }
 
-  // B. Centralized Dated Timers & Pre-Computed Future Dates
-  const today = parseCalendarDate(dailySaveLog, storyState);
+ // B. Centralized Dated Timers & Pre-Computed Future Dates
+  const useRolledOverSaveDate =
+    isSaveTurn &&
+    storyState["game_mode"] === "WAITING COMMAND" &&
+    typeof storyState["current_season"] === "string" &&
+    Boolean(storyState["current_season"]) &&
+    typeof storyState["current_day"] === "number";
+
+  const today: OceanicDate = useRolledOverSaveDate
+    ? {
+        season: normalizeSeasonName(storyState["current_season"] as string),
+        day: Math.max(1, Math.min(DAYS_PER_SEASON, Number(storyState["current_day"]) || 1)),
+        year: Math.max(1, Number(storyState["current_year"]) || 1),
+      }
+    : parseCalendarDate(dailySaveLog, storyState);
   const timers = parseDatedTimers(dailySaveLog, grottoRegistry, today);
 
   const dueOrExpired = timers.filter((t) => t.daysRemaining <= 0);
