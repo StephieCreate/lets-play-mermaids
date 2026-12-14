@@ -85,6 +85,10 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    if (!body.storyState || typeof body.storyState !== "object") {
+      body.storyState = {};
+    }
+
     // ---- 2. Resolve the user's active AI key (BYOK, any provider) ----
     // The playthrough has an owner; we fetch their active encrypted key,
     // decrypt it via the SECURITY DEFINER function, and use it for this call.
@@ -162,6 +166,43 @@ Deno.serve(async (req: Request) => {
       kipActive = Boolean(ptState.kip_active);
       triadActive = Boolean(ptState.triad_active);
       triadTarget = typeof ptState.triad_target === "string" ? ptState.triad_target : "";
+
+      // Hydrate server-owned mode/calendar/weather from DB so stale frontend storyState
+      // never drops WAITING COMMAND or the rolled-over date between Sleep and Save Progress.
+      const serverOwnedKeys = [
+        "game_mode",
+        "current_season",
+        "current_day",
+        "current_year",
+        "weather_roll",
+        "weather_condition",
+        "weather_effect",
+        "last_weather",
+        "weather_streak",
+        "next_pressure_count",
+        "offspring_sacrifice_pending",
+        "encounter_bag",
+      ];
+      for (const key of serverOwnedKeys) {
+        if (ptState[key] !== undefined && body.storyState[key] === undefined) {
+          body.storyState[key] = ptState[key];
+        }
+      }
+      if (ptState["game_mode"] === "WAITING COMMAND") {
+        body.storyState["game_mode"] = "WAITING COMMAND";
+        for (const key of [
+          "current_season",
+          "current_day",
+          "current_year",
+          "weather_roll",
+          "weather_condition",
+          "weather_effect",
+          "next_pressure_count",
+          "offspring_sacrifice_pending",
+        ]) {
+          if (ptState[key] !== undefined) body.storyState[key] = ptState[key];
+        }
+      }
 
       if (configApexTarget) slugs.add(apexRuleSlug(configApexTarget));
       if (triadActive && triadTarget) {
