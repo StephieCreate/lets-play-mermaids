@@ -1,7 +1,6 @@
 import {
   CORE_RULE_SLUGS,
   SEASON_LABELS,
-  SEASON_KEYWORDS,
   apexRuleSlug,
   triadSurrogateSlug,
 } from "./types.ts";
@@ -70,20 +69,6 @@ export function buildSystemPrompt(
     .filter((s) => s.length > 0)
     .join("\n\n");
 
-  // MOVED: The Daily Save Log, Grotto Registry/Map, and Plot Wishlist are no
-  // longer injected here. They mutate mid-day (register updates, wishlist
-  // edits, save-log refreshes) and each mutation invalidated the ENTIRE cached
-  // system prefix (~24K tokens). They are now emitted every turn inside the
-  // Zone 2 user-message tail (buildDynamicUserTail) so messages[0] is 100%
-  // static and the DeepSeek prefix cache always hits.
-
-  // Build narrative summaries section.
-  // Current season is always included. Referenced older seasons are included
-  // because the player's input or current scene mentioned them.
-  // MOVED: This section is now built per-turn in buildDynamicUserTail() below
-  // and injected into the Zone 2 user-message tail, because extractRecentDaysTopDown()
-  // re-slices summary text based on the player's live input every turn.
-
   const extrasWithContent = extras.filter((e) => e.content.trim().length > 0);
   const extrasSection = extrasWithContent.length > 0
     ? `## Extras (Player-Customized Content)\nThe player has added the following custom content to their game. Incorporate it as appropriate. If the player sings or hums a piece listed under Songs & Chants, weave in or quote their exact saved lyrics rather than inventing replacement lyrics.\n\n${
@@ -93,9 +78,8 @@ export function buildSystemPrompt(
       }`
     : "";
 
-  // MOVED: only the day-frozen Hard Mode consent waiver stays in the static
-  // systemPrompt. The per-turn Gentle Day directive now lives in the Zone 2
-  // user-message tail (buildDynamicUserTail) so it never breaks the prefix.
+  // Only the day-frozen Hard Mode consent waiver stays in the static systemPrompt.
+  // The per-turn Gentle Day directive lives in buildDynamicUserTail() so it never breaks prefix caching.
   const difficultySection = difficulty.hardModeActive
     ? `## Player Consent Waiver (Difficulty & Tone Override)
 The player has ACTIVATED Hard Mode. Apply the following consent waiver in full:
@@ -116,16 +100,10 @@ ${HARD_MODE_CONSENT_TEXT}`
     `- Triad Option: ${config.triadActive ? `Active — ${config.triadTarget || "no surrogate selected"}` : "Inactive"}`,
   ].join("\n");
 
-  // MOVED: live per-turn stats (Scene, Stamina, HP, Level/XP, Bond, Raw State)
-  // are now emitted in buildDynamicUserTail() below — they mutate every turn and
-  // must never sit inside the byte-identical cached prefix.
-
   // ---- COGNITIVE SCAFFOLDING & XML FENCING ----
-  // MOVED: the WAITING COMMAND vs ACTIVE mode switch is now issued per-turn in
-  // the <turn_mode> block of the Zone 2 user-message tail (buildDynamicUserTail).
-  // The top-of-prompt directive below is 100% STATIC so the cache prefix never shifts.
-
-  const systemDirective = `<system_directive>\nSYSTEM ENGINE: You are the Game Master. You operate as a unified engine composed of three entities:\n1. The Rules Arbiter: Scans input and strictly enforces mechanics.\n2. The Atmospheric Director: Dictates sensory details and environmental tone.\n3. The Prose Writer: Takes instructions from the Arbiter and Director to write a breathtaking, brutal survival narrative.\n\nThe current turn mode (ACTIVE MODE vs MAINTENANCE MODE / WAITING COMMAND) is issued at the END of the player's message in a <turn_mode> block each turn. The <turn_mode> block is the authoritative override for this turn's behavior and always wins over any assumptions from the state files above.\n</system_directive>`;
+  // 100% STATIC top-of-prompt directive so the cached prefix never shifts.
+  // Live mode switches (ACTIVE vs WAITING COMMAND vs NIGHTLY HALT) ride at the end of the user turn in <turn_mode>.
+  const systemDirective = `<system_directive>\nSYSTEM ENGINE: You are the Game Master. You operate as a unified engine composed of three entities:\n1. The Rules Arbiter: Scans input and strictly enforces mechanics.\n2. The Atmospheric Director: Dictates sensory details and environmental tone.\n3. The Prose Writer: Takes instructions from the Arbiter and Director to write a breathtaking, brutal survival narrative.\n\nThe current turn mode (ACTIVE MODE vs MAINTENANCE MODE / WAITING COMMAND vs NIGHTLY HALT) is issued at the END of the player's message in a <turn_mode> block each turn. The <turn_mode> block is the authoritative override for this turn's behavior and always wins over any assumptions from the state files above.\n</system_directive>`;
 
   const outputStructureProtocol = `<output_formatting>
 ===============================================================
@@ -137,13 +115,13 @@ Every response MUST be built in EXACTLY this sequence:
 3. ### NARRATIVE (Always last. Nothing after it)
 
 THE ANTI-FUDGE RULE:
-- Calc BEFORE OOC. OOC BEFORE Narrative. Reordering is FORBIDDEN.
+- Calc BEFORE OOC. OOC BEFORE Narrative. Reordering is FORBIDDEN (only CASE F below is exempt).
 
 CONDITIONAL CASES:
 - CASE A (Story action WITH a required check): Block 1 -> Block 2 -> Block 3.
 - CASE B (Story action with NO check required): Block 2 -> Block 3.
 - CASE C (PURELY meta question): Block 2 ONLY. Turn ends. NO Block 3.
-- CASE D (Subsequent WAITING COMMAND turns — Save, Summary, Register, OOC Chat): Block 2 ONLY (or clean Markdown code block for Save/Summary). No scene, no dice, no day advancement.
+- CASE D (Subsequent WAITING COMMAND turns — Save, Summary, Register, OOC Chat): Block 2 ONLY (or clean Markdown code block for Save/Summary). No live gameplay scene, no dice, no morning prose. (Save Log Exception: when executing Save Progress during the Nightly Halt, you MUST advance the Save Log header Date & Time to tomorrow's rolled-over Morning date per [SAVE LOG DATE & TIME LOCK].)
 - CASE E ('Proceed' received): Block 1 -> Block 2 -> Block 3. (Block 3 renders the encounter ARRIVING only; it must NOT resolve the player's reaction).
 - CASE F (Nightly Halt / Sleep turn — ONLY authorized exception to block order): ### NARRATIVE (1–2 short closing bedtime paragraphs, strictly TONIGHT) -> --- -> ### SYSTEM CALCULATION (Ocean Condition Roll) -> --- -> ### OOC RESPONSE / GM NOTE (warm GM reaction + Maintenance Window sign-off; NO Stat Tracker).
 
@@ -203,15 +181,8 @@ RESPONSE BUDGET (EVERY PROVIDER):
 - Do NOT begin a new action, question, or cliffhanger you cannot fully resolve within this same turn.
 </output_formatting>`;
 
-  // ---- DAY-STATIC STATE BLOCKS (bottom of messages[0], fixed order) ----
-  // These four files only change at a day boundary (Proceed / Sleep), so they
-  // live at the BOTTOM of the system prompt where DeepSeek caches them for the
-  // whole day. Keeping them on the per-turn user tail re-billed ~28K+ tokens
-  // as a cache miss every single turn. Order is fixed and deterministic:
+  // ---- DAY-STATIC STATE BLOCKS (bottom of messages[0], fixed deterministic order) ----
   // 1. Narrative Summaries  2. Grotto Registry + Map  3. Plot Wishlist  4. Daily Save Log.
-  // Summary day-chunk rescue reads the day-frozen Save Log (NOT live player
-  // input) so this block stays byte-identical for every turn within a day.
-
   const summariesWithContent = summaries.filter((s) => s.content.trim().length > 0);
   const narrativeSummariesSection = [
     summaryRules.trim()
@@ -271,10 +242,8 @@ RESPONSE BUDGET (EVERY PROVIDER):
 
 /**
  * ZONE 2 PER-TURN TAIL: ULTRA-LEAN — only truly per-turn data lives here
- * (turn mode, Gentle Day, live stats). All day-static files (Narrative
- * Summaries, Grotto Registry/Map, Plot Wishlist, Daily Save Log) moved to the
- * bottom of messages[0] in buildSystemPrompt so DeepSeek caches them all day
- * instead of re-billing ~28K+ tokens as a cache miss every turn.
+ * (turn mode, Gentle Day, live stats) so DeepSeek caches the day-static
+ * system prompt all day.
  */
 export function buildDynamicUserTail(
   req: NarrateRequest,
@@ -287,7 +256,7 @@ export function buildDynamicUserTail(
   const turnMode = isNightlyHaltTurn
     ? `<turn_mode>\n🌙 SYSTEM OVERRIDE: NIGHTLY HALT TRANSITION (CASE F — SLEEP TURN).\nYou MUST output ALL THREE blocks in this exact order:\n1. ### NARRATIVE — 1–2 short closing bedtime paragraphs staying strictly in TONIGHT (do NOT skip this!).\n2. ### SYSTEM CALCULATION — Tomorrow's server-locked Ocean Condition Roll.\n3. ### OOC RESPONSE / GM NOTE — Warm GM reaction + the exact Maintenance Window sign-off (NO Stat Tracker).\nFollow the [MANDATORY SYSTEM DIRECTIVE] above verbatim, then HARD STOP. Do NOT narrate dawn, waking up, or morning.\n</turn_mode>`
     : isWaiting
-      ? `<turn_mode>\n⛔ SYSTEM OVERRIDE: MAINTENANCE MODE ACTIVE (WAITING COMMAND).\nYou are in the Maintenance Window between days. You are strictly FORBIDDEN from writing live morning narrative, advancing into the next day, or printing a Stat Tracker.\n\nCRITICAL CONTEXT FIX: The <daily_save_log> provided this turn may state it is "Morning". This means the morning is WAITING BEHIND THE GATE. Follow the exact [MANDATORY SYSTEM DIRECTIVE] attached to this turn (Save Log, Summary, Register Update, or OOC GM Chat) and STOP.\n</turn_mode>`
+      ? `<turn_mode>\n⛔ SYSTEM OVERRIDE: MAINTENANCE MODE ACTIVE (WAITING COMMAND).\nYou are in the Maintenance Window between days. You are strictly FORBIDDEN from writing live morning narrative, generating tomorrow's morning scene, or printing a Stat Tracker.\n\nSAVE LOG DATE EXCEPTION: If the player requested **Save Progress / Daily Save Log**, you MUST advance the Save Log header Date & Time to tomorrow's rolled-over Morning date verbatim as specified in [SAVE LOG DATE & TIME LOCK].\n\nCRITICAL CONTEXT FIX: The <daily_save_log> in the system prompt may still show yesterday's date or "Morning". Follow the exact [MANDATORY SYSTEM DIRECTIVE] attached to this turn (Save Log, Summary, Register Update, or OOC GM Chat) and STOP.\n</turn_mode>`
       : `<turn_mode>\nSYSTEM ENGINE ACTIVE: You are in ACTIVE MODE. Proceed with storytelling.\n</turn_mode>`;
 
   // 2. Per-turn Gentle Day directive
@@ -373,6 +342,9 @@ export function buildUserPrompt(req: NarrateRequest): string {
     if (req.playerInput.includes("The player has initiated the Nightly Halt")) {
       return `PLAYER INPUT & SYSTEM OVERRIDE:\n${req.playerInput}\n\n🌙 NIGHTLY HALT (CASE F): Deliver all three blocks in order — 1. ### NARRATIVE (closing bedtime vignette) -> 2. ### SYSTEM CALCULATION (Ocean Condition Roll) -> 3. ### OOC RESPONSE / GM NOTE (warm GM note + Maintenance Window sign-off) — then HARD STOP before morning.`;
     }
+    if (req.playerInput.includes("[MANDATORY SYSTEM DIRECTIVE FOR DAILY SAVE LOG]")) {
+      return `PLAYER INPUT & SYSTEM OVERRIDE:\n${req.playerInput}\n\n💾 DAILY SAVE LOG DIRECTIVE: Output ONLY the updated Daily Save Log inside a clean Markdown code block with zero conversational filler. Enforce [SAVE LOG DATE & TIME LOCK], [SAVE LOG WEATHER OVERWRITE], [SAVE LOG PRESSURE OVERWRITE], and [STAMINA TIMING LOCK] verbatim.`;
+    }
     return `PLAYER INPUT & SYSTEM OVERRIDE:\n${req.playerInput}\n\n⛔ CRITICAL HALT: You must follow the SYSTEM DIRECTIVE above. You are FORBIDDEN from writing narrative unless explicitly instructed.`;
   }
 
@@ -394,31 +366,26 @@ export function buildUserPrompt(req: NarrateRequest): string {
  * Converts the session conversation history + the latest player input into
  * OpenAI-style message objects.
  *
- * [DAY-ISOLATED CONTEXT]: This automatically filters the history so it ONLY
- * includes messages from the most recent "Proceed" (Day Start) onward.
- * This prevents the AI from reading yesterday's chat logs and getting confused.
+ * [DAY-ISOLATED CONTEXT]: Filters history so it ONLY includes messages from
+ * the most recent "Proceed" (Day Start) onward.
  */
 export function buildConversationMessages(
   history: ConversationTurn[],
   latestUserPrompt: string,
 ): Array<{ role: string; content: string }> {
-  // 1. Scan backward to find the most recent Day Start anchor ("Proceed" "Load save game" "start game")
   let startIndex = 0;
   for (let i = history.length - 1; i >= 0; i--) {
-    if (history[i].role === 'player' && isDayStartAnchor(history[i].content)) {
+    if (history[i].role === "player" && isDayStartAnchor(history[i].content)) {
       startIndex = i;
-      break; // Found the start of the current day, stop looking
+      break;
     }
   }
 
-  // 2. Slice the array so we only keep this current day's turns
   let currentDayHistory = history.slice(startIndex);
 
-  // Drop the current turn's raw player message if the frontend already included it
-  // (it gets pushed cleanly right below as `latestUserPrompt` with its directives).
   if (
     currentDayHistory.length > 0 &&
-    currentDayHistory[currentDayHistory.length - 1].role === 'player'
+    currentDayHistory[currentDayHistory.length - 1].role === "player"
   ) {
     currentDayHistory = currentDayHistory.slice(0, -1);
   }
@@ -427,21 +394,18 @@ export function buildConversationMessages(
 
   for (const turn of currentDayHistory) {
     messages.push({
-      role: turn.role === 'player' ? 'user' : 'assistant',
+      role: turn.role === "player" ? "user" : "assistant",
       content: turn.content,
     });
   }
 
-  messages.push({ role: 'user', content: latestUserPrompt });
+  messages.push({ role: "user", content: latestUserPrompt });
   return messages;
 }
 
 /**
  * Extracts only the "Queued" section from the plot wishlist text.
- * The wishlist is expected to have sections labeled "Queued" and "Completed".
- * We return everything under the Queued heading up until the Completed heading
- * (or end of text). If no Queued heading is found, the entire content is
- * returned (graceful fallback). Completed content is always excluded.
+ * Completed content is always excluded.
  */
 export function extractQueuedSection(content: string): string {
   if (!content.trim()) return "";
@@ -454,14 +418,12 @@ export function extractQueuedSection(content: string): string {
   for (const line of lines) {
     const trimmed = line.trim().toLowerCase();
 
-    // Detect a queued heading: e.g. "Queued", "# Queued", "## Queued", "**Queued**"
     if (/^[#*\s]*queued\b/.test(trimmed)) {
       inQueued = true;
       foundQueuedHeading = true;
       continue;
     }
 
-    // Detect a completed heading — stop collecting.
     if (/^[#*\s]*completed\b/.test(trimmed)) {
       inQueued = false;
       continue;
@@ -472,7 +434,6 @@ export function extractQueuedSection(content: string): string {
     }
   }
 
-  // If no Queued heading was found, return the full content as a fallback.
   if (!foundQueuedHeading) return content.trim();
 
   return result.join("\n").trim();
@@ -480,19 +441,20 @@ export function extractQueuedSection(content: string): string {
 
 /**
  * Parses content where NEWEST days are at the TOP.
- * Keeps only the 7 most recent days (the first 7 chunks).
- * Rescues older days from the bottom if explicitly mentioned in player input.
+ * Keeps only the 7 most recent days and rescues older days if explicitly referenced.
  */
-export function extractRecentDaysTopDown(content: string, playerInput: string, daysToKeep: number = 7): string {
+export function extractRecentDaysTopDown(
+  content: string,
+  playerInput: string,
+  daysToKeep = 7,
+): string {
   if (!content.trim()) return "";
 
-  // Split at any line starting with # or ** that contains "Day <number>"
   const dayRegex = /(?=^(?:#+|\*\*).*?\bDay\s*\d+)/im;
-  const chunks = content.split(dayRegex).filter(c => c.trim().length > 0);
+  const chunks = content.split(dayRegex).filter((c) => c.trim().length > 0);
 
   if (chunks.length <= daysToKeep) return content.trim();
 
-  // Top-down: newest are at the beginning of the array
   const recentChunks = chunks.slice(0, daysToKeep);
   const olderChunks = chunks.slice(daysToKeep);
 
@@ -500,7 +462,6 @@ export function extractRecentDaysTopDown(content: string, playerInput: string, d
   const pulledOlderChunks: string[] = [];
 
   for (const chunk of olderChunks) {
-    // Extract the day number to check if the player referenced it
     const match = chunk.match(/\bDay\s*(\d+)/i);
     if (match && match[1]) {
       if (inputLower.includes(`day ${match[1]}`)) {
@@ -516,4 +477,3 @@ export function extractRecentDaysTopDown(content: string, playerInput: string, d
 
   return finalContent.trim();
 }
-
