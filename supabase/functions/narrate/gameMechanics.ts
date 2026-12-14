@@ -1491,21 +1491,25 @@ export function buildMechanicsAuditSheet(
     }
   }
 
- // B. Centralized Dated Timers & Pre-Computed Future Dates
-  const useRolledOverSaveDate =
-    isSaveTurn &&
-    storyState["game_mode"] === "WAITING COMMAND" &&
+// B. Centralized Dated Timers & Pre-Computed Future Dates
+  const saveLogDate = parseCalendarDate(dailySaveLog, storyState);
+  const hasStateDate =
     typeof storyState["current_season"] === "string" &&
     Boolean(storyState["current_season"]) &&
     typeof storyState["current_day"] === "number";
 
-  const today: OceanicDate = useRolledOverSaveDate
+  const stateDate: OceanicDate | null = hasStateDate
     ? {
         season: normalizeSeasonName(storyState["current_season"] as string),
         day: Math.max(1, Math.min(DAYS_PER_SEASON, Number(storyState["current_day"]) || 1)),
         year: Math.max(1, Number(storyState["current_year"]) || 1),
       }
-    : parseCalendarDate(dailySaveLog, storyState);
+    : null;
+
+  const today: OceanicDate =
+    isSaveTurn && stateDate && dateToAbsoluteDay(stateDate) > dateToAbsoluteDay(saveLogDate)
+      ? stateDate
+      : saveLogDate;
   const timers = parseDatedTimers(dailySaveLog, grottoRegistry, today);
 
   const dueOrExpired = timers.filter((t) => t.daysRemaining <= 0);
