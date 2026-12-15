@@ -64,7 +64,7 @@ export const apexes: Apex[] = [
     species: 'Silky Shark',
     epithet: 'The Cunning Challenger',
     lore: 'Sleek, sharp, and highly selective, Vanna is looking for a partner who can truly impress her. She will test your confidence at every turn, searching for someone competent enough to take the lead. Romancing Vanna is about proving you can handle her. She wants a strong partner she can depend on and willingly yield to, but only if you respect her power and prove you are worthy of holding the reins.',
-    available: false,
+    available: true,
   },
   {
     slug: 'idris',

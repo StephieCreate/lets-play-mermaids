@@ -67,7 +67,7 @@ const apexPlugins: RuleTab[] = [
   { slug: 'apex-malibu', title: 'Malibu', subtitle: 'Tiger Shark', available: true, badge: 'available' },
   { slug: 'apex-ricsa', title: 'Ricsa', subtitle: 'Oceanic White-tip', available: true, badge: 'available' },
   { slug: 'apex-akuma', title: 'Akuma', subtitle: 'Humboldt Squid', available: false, badge: 'dev' },
-  { slug: 'apex-vanna', title: 'Vanna', subtitle: 'Silkie Shark', available: false, badge: 'dev' },
+  { slug: 'apex-vanna', title: 'Vanna', subtitle: 'Silkie Shark', available: true, badge: 'available' },
   { slug: 'apex-idris', title: 'Idris', subtitle: 'Great Hammerhead', available: true, badge: 'available' },
 ];
 
