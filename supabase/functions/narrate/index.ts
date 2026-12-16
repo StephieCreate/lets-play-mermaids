@@ -167,8 +167,8 @@ Deno.serve(async (req: Request) => {
       triadActive = Boolean(ptState.triad_active);
       triadTarget = typeof ptState.triad_target === "string" ? ptState.triad_target : "";
 
-      // Hydrate server-owned mode/calendar/weather from DB so stale frontend storyState
-      // never drops WAITING COMMAND or the rolled-over date between Sleep and Save Progress.
+      // Always hydrate server-owned mode/calendar/weather/pressure from DB so stale
+      // frontend storyState can never smuggle an old season's weather back in.
       const serverOwnedKeys = [
         "game_mode",
         "current_season",
@@ -184,23 +184,8 @@ Deno.serve(async (req: Request) => {
         "encounter_bag",
       ];
       for (const key of serverOwnedKeys) {
-        if (ptState[key] !== undefined && body.storyState[key] === undefined) {
+        if (ptState[key] !== undefined) {
           body.storyState[key] = ptState[key];
-        }
-      }
-      if (ptState["game_mode"] === "WAITING COMMAND") {
-        body.storyState["game_mode"] = "WAITING COMMAND";
-        for (const key of [
-          "current_season",
-          "current_day",
-          "current_year",
-          "weather_roll",
-          "weather_condition",
-          "weather_effect",
-          "next_pressure_count",
-          "offspring_sacrifice_pending",
-        ]) {
-          if (ptState[key] !== undefined) body.storyState[key] = ptState[key];
         }
       }
 
