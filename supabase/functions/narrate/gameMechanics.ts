@@ -74,7 +74,8 @@ export const isNightlyHalt = (text: string) => {
     lower.includes("fall asleep for the night") ||
     lower.includes("settle in to sleep") ||
     lower.includes("turn in for the night") ||
-    lower.includes("close my eyes and sleep")
+    lower.includes("close my eyes and sleep") ||
+    /\b(?:i|we)\b[^.!?\n]{0,40}\b(?:fall\s+asleep|drift\s+off|go\s+(?:ahead\s+and\s+)?(?:to\s+)?sleep)\b/i.test(lower)
   );
 };
 
