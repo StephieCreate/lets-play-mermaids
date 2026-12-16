@@ -481,6 +481,34 @@ export function getOceanCondition(season: string, roll: number): { name: string;
   return { name: "Standard", effect: "Standard conditions." };
 }
 
+function getValidSeasonConditions(season: string): Array<{ name: string; effect: string }> {
+  const seen = new Set<string>();
+  const list: Array<{ name: string; effect: string }> = [];
+  for (let r = 1; r <= 10; r++) {
+    const cond = getOceanCondition(season, r);
+    const key = cond.name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      list.push(cond);
+    }
+  }
+  return list;
+}
+
+function findSeasonConditionInText(
+  season: string,
+  text: string,
+): { name: string; effect: string } | null {
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  for (const cond of getValidSeasonConditions(season)) {
+    if (lower.includes(cond.name.toLowerCase())) {
+      return cond;
+    }
+  }
+  return null;
+}
+
 // === [SEARCH: PRESSURE GAUGE TABLE & RESET ENGINE] ===
 export function getPressurePenalty(pressureCount: number): number {
   const count = Math.max(0, Math.floor(pressureCount));
